@@ -21,7 +21,7 @@ import {
 } from './config.js';
 import { addJob, deleteJob, listJobs, runJob, startScheduler, updateJob } from './cron.js';
 import { closeDb, dbStatus, initDb } from './db.js';
-import { kaliStatus, runKaliTool } from './kali.js';
+import { kaliEnvironment, kaliStatus, runKaliTool } from './kali.js';
 import {
   addMcpServer,
   callMcpToolFromUi,
@@ -509,9 +509,14 @@ app.get('/api/tools', wrap(async (req, res) => {
     hexstrike: hex,
     kali,
     kaliInstalled: kali.filter((t) => t.installed).length,
+    env: await kaliEnvironment(),
     mcp,
     recent: audit.entries.slice(0, 30),
   });
+}));
+
+app.get('/api/doctor', wrap(async (req, res) => {
+  res.json(await kaliEnvironment());
 }));
 
 app.post('/api/tools/run', wrap(async (req, res) => {

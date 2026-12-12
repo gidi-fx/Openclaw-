@@ -225,7 +225,8 @@ No route needs a token. `/health` is public.
 | GET | `/api/sessions`, `/api/sessions/:id` | List and read. |
 | GET | `/api/usage` | Tokens and estimated cost. |
 | GET/POST/PATCH/DELETE | `/api/cron` | Cron jobs. |
-| GET | `/api/tools` | Native, MCP and Kali tools, MCP status, call log. |
+| GET | `/api/tools` | Native, MCP and Kali tools, MCP status, call log, runtime check. |
+| GET | `/api/doctor` | Runtime check: container or not, tools found, Python, HexStrike folder, reason a tool is missing. |
 | POST | `/api/tools/run` | `{kind:"kali"|"mcp", id, target?, args?, server?}` → command output. |
 | GET | `/api/mcp` | MCP servers, loaded tools, Kali detection, database status. |
 | POST | `/api/mcp/:id/connect`, `/api/mcp/:id/toggle` | Connect or enable/disable a server. |
@@ -262,7 +263,9 @@ This repo is an independent gateway and dashboard that follows the OpenClaw mode
 | Discord ignores server messages | Enable Message Content Intent and mention the bot. |
 | Slack says invalid signature | Signing secret must match the app; the request timestamp must be fresh. |
 | HexStrike shows Disconnected | Open Settings → MCP Servers and click **Connect HexStrike**. Check `/data/hexstrike-server.log`. The image needs `INSTALL_HEXSTRIKE=1` and the Python requirements must install. |
-| Kali tool shows a red dot | That package is not in the Debian repo for the image, or the build skipped it. Check the build log for `WARN:`. |
+| **Every** Kali tool shows a red dot and "not installed" | The app is probably a Node web service, not the Docker image, so the package install never ran. Open `/api/doctor` on your app. If `inContainer` is `false` or `toolsFound` is `0`, redeploy it as a Docker service from `render.yaml` (Render → New → Blueprint, pick the repo), or make a Web Service with **Language: Docker** and Dockerfile path `./Dockerfile`. |
+| HexStrike shows not installed | HexStrike comes only from the Docker image. Follow the row above, then rebuild with `INSTALL_HEXSTRIKE=1` (the default). Check `/data/hexstrike-server.log`. On the free 512 MB plan set `INSTALL_BROWSER=0` to save memory. |
+| One Kali tool shows a red dot | That package is not in the Debian repo for the image, or the build skipped it. Check the build log for `WARN:`. |
 | Settings lost after redeploy | Free tier has no disk. Add `DATABASE_URL` or use Starter + disk. |
 | Postgres expired | Render free Postgres expires after 90 days. Make a new one and update `DATABASE_URL`. The app falls back to the data folder. |
 

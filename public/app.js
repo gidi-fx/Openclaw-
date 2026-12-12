@@ -970,6 +970,17 @@ async function mountTools() {
         <div class="card"><h2>HexStrike MCP</h2><div class="metric" style="font-size:18px">${statusBadge(data.mcp.connected ? 'online' : data.mcp.installed ? 'offline' : 'not_installed')}</div><div class="muted small wrap">${esc(data.mcp.lastError || (data.mcp.connected ? `${data.mcp.toolCount} tools on ${data.mcp.serverUrl}` : 'Not running'))}</div></div>
         <div class="card"><h2>Recent calls</h2><div class="metric">${data.recent.length}</div><div class="muted small">Shown below</div></div>
       </div>
+      ${data.env?.hint ? `<div class="notice red" style="margin-top:14px"><b>Why a tool is not installed</b><p style="margin:6px 0 0">${esc(data.env.hint)}</p></div>` : ''}
+      <div class="card" style="margin-top:14px">
+        <h2>Runtime check</h2>
+        <table><tbody>
+          <tr><th>Tools found</th><td>${data.env?.toolsFound ?? 0} of ${kali.length}</td></tr>
+          <tr><th>Docker container</th><td>${data.env?.inContainer ? 'yes' : 'no'}</td></tr>
+          <tr><th>Python 3</th><td class="mono small">${esc(data.env?.python || 'missing')}</td></tr>
+          <tr><th>HexStrike folder</th><td class="mono small">${esc(data.env?.hexstrikeInstalled ? data.env.hexstrikeDir : `${data.env?.hexstrikeDir || '/opt/hexstrike'} (missing)`)}</td></tr>
+          <tr><th>Node</th><td class="mono small">${esc(data.env?.nodeVersion || '')} ${esc(data.env?.platform || '')}</td></tr>
+        </tbody></table>
+      </div>
       <div class="card" style="margin-top:14px">
         <h2>Kali tools</h2>
         <p class="muted small" style="margin:0 0 10px">Green dot = installed in this image. Click Run, enter a target, and read the output in the terminal view.</p>

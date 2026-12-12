@@ -226,6 +226,42 @@ function which(binary) {
   });
 }
 
+/**
+ * Facts about the runtime, used to explain why the tools are missing.
+ * Example cause: the app runs on the plain Node runtime, not the Docker image.
+ */
+export async function kaliEnvironment() {
+  const tools = await kaliStatus();
+  const found = tools.filter((tool) => tool.installed).map((tool) => tool.id);
+  const inContainer = fs.existsSync('/.dockerenv') || fs.existsSync('/run/.containerenv');
+  const python = await which('python3');
+  const hexstrikeDir = process.env.HEXSTRIKE_DIR || '/opt/hexstrike';
+  const hexstrikeInstalled = fs.existsSync(`${hexstrikeDir}/hexstrike_mcp.py`);
+
+  let hint = '';
+  if (!found.length) {
+    hint = inContainer
+      ? 'This container has no security tools. Rebuild from the Dockerfile with the apt step, or set the Docker build args INSTALL_TOOLS=1.'
+      : 'This app is not running in the Docker image, so the package install step never ran. On Render, create the service as a Docker service from render.yaml (runtime: docker), not as a Node web service.';
+  } else if (!hexstrikeInstalled) {
+    hint = 'HexStrike is not in this image. Rebuild with INSTALL_HEXSTRIKE=1, or point HEXSTRIKE_SERVER_URL at a HexStrike server you host.';
+  }
+
+  return {
+    inContainer,
+    toolsFound: found.length,
+    tools: found,
+    python: python || '',
+    hexstrikeDir,
+    hexstrikeInstalled,
+    isRoot: typeof process.getuid === 'function' && process.getuid() === 0,
+    nodeVersion: process.version,
+    platform: `${process.platform}/${process.arch}`,
+    dataDir: process.env.OPENCLAW_DATA_DIR || '/data',
+    hint,
+  };
+}
+
 let cache = { at: 0, value: null };
 
 export async function kaliStatus() {
