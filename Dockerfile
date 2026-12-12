@@ -22,7 +22,9 @@ RUN set -eux; \
     apt-get install -y --no-install-recommends \
       ca-certificates curl wget git tini gosu python3 python3-pip \
       net-tools dnsutils whois socat tcpdump netcat-traditional; \
-    for pkg in nmap nikto gobuster whatweb dnsenum dirb ffuf wfuzz sqlmap hydra john hashcat; do \
+    for pkg in nmap nikto gobuster whatweb dnsenum dnsrecon dirb ffuf wfuzz sqlmap \
+      hydra medusa john hashcat smbclient enum4linux nbtscan sslscan wafw00f \
+      traceroute iputils-ping exploitdb seclists python3-impacket masscan; do \
       apt-get install -y --no-install-recommends "$pkg" \
         || echo "WARN: $pkg is not packaged for this Debian release"; \
     done; \

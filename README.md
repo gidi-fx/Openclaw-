@@ -15,7 +15,7 @@ An OpenClaw-style AI gateway that runs on Render.com. It starts with **zero AI k
 3. **Open** `https://your-app.onrender.com`. The dashboard opens directly. There is no token and no login.
 4. **Add a key:** Settings → AI Providers → paste a key → **Test** → **Save**. OpenRouter is recommended: one key opens many models. Free key: [openrouter.ai/keys](https://openrouter.ai/keys).
 5. **Connect a channel:** Channels → WhatsApp → **Connect WhatsApp** → scan the QR code. Telegram, Discord and Slack use bot tokens pasted in the same page and saved by the app.
-6. **Chat or scan.** Send a message from any channel, or open Tools and run `nmap`, `nikto`, `whatweb`, `ffuf`, `sqlmap` and more against a target you own.
+6. **Chat or scan.** Send a message from any channel, or open Tools and run `nmap`, `nikto`, `whatweb`, `ffuf`, `sqlmap`, `sslscan`, `dnsrecon` and more against a target you own.
 
 ---
 
@@ -42,7 +42,7 @@ Without a key or model the gateway does **not** crash and does **not** exit:
 | AI providers | Add any number of provider + model pairs in Settings > AI Providers. Keys stay in the backend, are encrypted, and are masked in the UI. Test button checks the key and the model. Saved table with Set Default and Delete. |
 | Models | The default comes from the saved list. Change it with the Default Model selector or per session with `/model groq/<model-id>` and `/model reset`. |
 | Native tools | `shell`, `read_file`, `write_file`, `list_files`, `http_fetch`, `memory_set`, `memory_get`, `browser_open` (Playwright). |
-| Kali tools | `nmap`, `nikto`, `gobuster`, `ffuf`, `whatweb`, `dirb`, `wfuzz`, `sqlmap`, `dnsenum`, `dig`, `whois`, `host`, plus `hydra`, `john`, `hashcat`, `netcat`, `socat`, `tcpdump` for shell use. Green/red dot per tool. Run button opens a target modal and prints to a terminal view. |
+| Kali tools | Run button: `nmap`, `nikto`, `gobuster`, `ffuf`, `whatweb`, `dirb`, `wfuzz`, `sqlmap`, `sslscan`, `wafw00f`, `dnsenum`, `dnsrecon`, `dig`, `whois`, `host`, `traceroute`, `ping`, `nbtscan`, `enum4linux`, `tcpdump`. Shell use: `hydra`, `medusa`, `john`, `hashcat`, `smbclient`, `impacket`, `masscan`, `searchsploit`, `netcat`, `socat`. Green/red dot per tool. Run opens a target modal and prints to a terminal view. |
 | HexStrike MCP | 100+ security tools over MCP stdio. Settings → MCP Servers has the on/off switch, Connected/Disconnected status, a **Connect HexStrike** button and the loaded tool list. |
 | Custom MCP servers | Add any MCP server from Settings → MCP Servers with command, JSON args and JSON env. Remove when you no longer need it. |
 | Channels | WhatsApp (Baileys QR), Telegram (bot token), Discord (bot token), Slack (events + slash command), WebChat, raw WebSocket. Bots are added and removed in the app, not in Render env. |
@@ -112,6 +112,24 @@ Two corrections to the common HexStrike setup:
 Tools page: every Kali tool and every loaded MCP tool has a **Run** button. Enter the target, press Run, and the output appears in a terminal-style panel. Targets are checked (host, IP, CIDR or http/https URL); shell characters are rejected. There is **no domain allowlist**.
 
 > Run these tools only on systems you own or have written permission to test.
+
+---
+
+## How to install skills
+
+A skill is a folder with a `SKILL.md` file and notes the agent reads when the task matches.
+
+1. Open **Skills** in the sidebar.
+2. Paste a source in **Install from GitHub** and press **Install skill**. These forms work:
+   - a whole skills repo: `https://github.com/openclaw/openclaw` (reads `skills/`)
+   - one skill folder: `https://github.com/owner/repo/tree/main/skills/my-skill`
+   - a single-skill repo: `https://github.com/owner/my-skill` (has `SKILL.md` at the root)
+   - a branch: `https://github.com/owner/repo/tree/dev/skills/my-skill`
+3. To turn on a skill that is already in the image, type its name (for example `web-search`) and press **Install skill**.
+4. Each card has a toggle to disable or enable the skill, and a delete button to uninstall it.
+5. To add a skill without Git, copy the folder to the data folder: `/data/skills/<name>/SKILL.md`. The Skills page lists it after a reload.
+
+Installed skills go to `OPENCLAW_DATA_DIR/skills` (or the `installed_skills` table when `DATABASE_URL` is set). The 53 skills from the upstream OpenClaw repo are copied into the image at build time and are always available.
 
 ---
 
