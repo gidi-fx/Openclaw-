@@ -2,9 +2,9 @@
 
 An OpenClaw-style AI gateway that runs on Render.com. It starts with **zero AI keys** in demo mode and gets a brain when you paste any provider key in the dashboard. It ships the OpenClaw skills library, Kali security tools, HexStrike MCP, five chat channels, and optional Postgres storage.
 
-[![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/YOUR_GITHUB_USER/gidix-openclaw)
+[![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/gidi-fx/openclaw)
 
-> Replace `YOUR_GITHUB_USER` in the button link after you push this repo. The button deploys the blueprint in `render.yaml`.
+> The button deploys the blueprint in `render.yaml` from `github.com/gidi-fx/openclaw`.
 
 ---
 
