@@ -1,0 +1,1335 @@
+const MAIN_SESSION = 'agent:main:main';
+const state = {
+  page: 'chat',
+  cfg: null,
+  overview: null,
+  sessionId: MAIN_SESSION,
+  messages: [],
+  sending: false,
+  settingsTab: 'providers',
+  timers: [],
+  skills: [],
+  channels: null,
+};
+
+const $ = (sel, root = document) => root.querySelector(sel);
+const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
+
+function esc(value) {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function md(src) {
+  const blocks = [];
+  let s = esc(src || '').replace(/```(\w*)\n?([\s\S]*?)```/g, (m, lang, code) => {
+    blocks.push(`<pre><code>${code.trim()}</code></pre>`);
+    return `\u0000${blocks.length - 1}\u0000`;
+  });
+  s = s
+    .replace(/`([^`]+)`/g, '<code>$1</code>')
+    .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+    .replace(/\[([^\]]+)\]\((https?:[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noreferrer">$1</a>');
+  const lines = s.split('\n');
+  let out = '';
+  let list = false;
+  for (const line of lines) {
+    const li = line.match(/^\s*[-*]\s+(.*)$/);
+    if (li) {
+      if (!list) { out += '<ul>'; list = true; }
+      out += `<li>${li[1]}</li>`;
+      continue;
+    }
+    if (list) { out += '</ul>'; list = false; }
+    if (!line.trim()) continue;
+    out += `<p>${line}</p>`;
+  }
+  if (list) out += '</ul>';
+  return out.replace(/\u0000(\d+)\u0000/g, (m, i) => blocks[Number(i)]);
+}
+
+function toast(message, isError = false) {
+  const node = $('#toast');
+  node.textContent = message;
+  node.className = `toast show${isError ? ' error' : ''}`;
+  clearTimeout(toast.timer);
+  toast.timer = setTimeout(() => { node.className = 'toast'; }, 4200);
+}
+
+async function api(path, options = {}) {
+  const res = await fetch(path, {
+    headers: options.body ? { 'Content-Type': 'application/json' } : {},
+    ...options,
+    body: options.body ? JSON.stringify(options.body) : undefined,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || data.message || `Request failed (${res.status})`);
+  return data;
+}
+
+function fmtUptime(sec) {
+  const s = Number(sec) || 0;
+  if (s < 60) return `${s}s`;
+  if (s < 3600) return `${Math.floor(s / 60)}m ${s % 60}s`;
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  if (h < 24) return `${h}h ${m}m`;
+  return `${Math.floor(h / 24)}d ${h % 24}h`;
+}
+
+function fmtMoney(n) {
+  return `$${(Number(n) || 0).toFixed(4)}`;
+}
+
+function fmtTime(iso) {
+  if (!iso) return '—';
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '—';
+  return date.toLocaleString();
+}
+
+function ago(iso) {
+  if (!iso) return '—';
+  const diff = Math.floor((Date.now() - new Date(iso).getTime()) / 1000);
+  if (diff < 60) return 'just now';
+  if (diff < 3600) return `${Math.floor(diff / 60)}m ago`;
+  if (diff < 86400) return `${Math.floor(diff / 3600)}h ago`;
+  return `${Math.floor(diff / 86400)}d ago`;
+}
+
+function statusBadge(status) {
+  const map = { connected: 'green', online: 'green', ok: 'green', qr: 'yellow', connecting: 'yellow', reconnecting: 'yellow', demo: 'yellow', idle: 'yellow', error: 'red', offline: 'red', stopped: 'red', logged_out: 'red', not_installed: 'red' };
+  const cls = map[status] || '';
+  return `<span class="badge ${cls}">${esc(status)}</span>`;
+}
+
+function stopTimers() {
+  state.timers.forEach((id) => clearInterval(id));
+  state.timers = [];
+}
+
+function addTimer(fn, ms) {
+  state.timers.push(setInterval(fn, ms));
+}
+
+function showApp() {
+  $('#app').classList.remove('hidden');
+}
+
+function setChrome() {
+  const demo = state.overview?.demoMode ?? state.cfg?.demoMode ?? false;
+  $('#banner').classList.toggle('hidden', !demo);
+  document.body.classList.toggle('banner-open', demo);
+  $('#demo-pill').classList.toggle('hidden', !demo);
+  const snapshot = state.overview?.snapshot;
+  const pill = $('#model-pill');
+  if (snapshot && snapshot.provider !== 'none') {
+    pill.textContent = `${snapshot.provider} · ${snapshot.model}`;
+    pill.classList.remove('hidden');
+  } else {
+    pill.classList.add('hidden');
+  }
+  const side = $('#side-status');
+  side.innerHTML = `<span class="dot ${demo ? 'yellow' : 'green'}"></span><span>${demo ? 'Demo mode' : 'Gateway online'}</span>`;
+  const version = $('#side-version');
+  if (version && state.overview?.gateway?.version) version.textContent = `v${state.overview.gateway.version}`;
+}
+
+const PAGE_TITLES = {
+  chat: 'Chat',
+  overview: 'Overview',
+  channels: 'Channels',
+  instances: 'Instances',
+  sessions: 'Sessions',
+  usage: 'Usage',
+  cron: 'Cron Jobs',
+  agents: 'Agents',
+  skills: 'Skills',
+  tools: 'Tools',
+  settings: 'Settings',
+};
+
+function setActiveNav(page) {
+  $$('.nav a').forEach((a) => a.classList.toggle('active', a.dataset.page === page));
+  const title = PAGE_TITLES[page] || 'OpenClaw';
+  $('#page-title').textContent = title;
+  document.title = `${title} · GIDIX OpenClaw`;
+}
+
+async function refreshOverview() {
+  try {
+    state.overview = await api('/api/overview');
+    setChrome();
+  } catch {
+    /* auth handled */
+  }
+}
+
+/* ============================== CHAT ============================== */
+function messageHtml(msg) {
+  const isUser = msg.role === 'user';
+  const trace = msg.toolTrace?.length
+    ? `<details class="trace"><summary>${msg.toolTrace.length} tool call${msg.toolTrace.length > 1 ? 's' : ''}</summary>${msg.toolTrace.map((t) => `<pre><b>${esc(t.name)}</b> ${esc(JSON.stringify(t.args))}\n${esc(t.output)}</pre>`).join('')}</details>`
+    : '';
+  const meta = !isUser && msg.provider ? `<div class="meta">${esc(msg.provider)} · ${esc(msg.model)}</div>` : '';
+  return `<div class="msg ${isUser ? 'user' : 'assistant'}">
+    <div class="avatar">${isUser ? '🙂' : '🦞'}</div>
+    <div class="bubble">${isUser ? `<p>${esc(msg.content)}</p>` : md(msg.content)}${trace}${meta}</div>
+  </div>`;
+}
+
+function renderChatLog() {
+  const log = $('#chat-log');
+  if (!log) return;
+  if (!state.messages.length) {
+    log.innerHTML = `<div class="empty">
+      <div style="font-size:34px;margin-bottom:10px">🦞</div>
+      <p><b>Your claw is ready.</b></p>
+      <p class="small">It can run shell commands, use files, browse the web, remember things and call HexStrike tools.<br/>Type <code>/model gpt-4o</code> to switch model. Type <code>/help</code> for commands.</p>
+    </div>`;
+  } else {
+    log.innerHTML = state.messages.map(messageHtml).join('');
+  }
+  if (state.sending) {
+    log.insertAdjacentHTML('beforeend', `<div class="msg assistant" id="typing"><div class="avatar">🦞</div><div class="bubble"><span class="typing"><i></i><i></i><i></i></span></div></div>`);
+  }
+  log.scrollTop = log.scrollHeight;
+}
+
+async function loadChat() {
+  try {
+    const [{ session }, sess, models] = await Promise.all([
+      api(`/api/sessions/${encodeURIComponent(state.sessionId)}`),
+      api('/api/sessions'),
+      api('/api/models'),
+    ]);
+    state.messages = session.messages || [];
+    state.sessions = sess.sessions;
+    state.models = models;
+    renderChatLog();
+    const select = $('#session-select');
+    if (select) {
+      const items = sess.sessions.filter((s) => s.id.startsWith('agent:main'));
+      if (!items.some((s) => s.id === MAIN_SESSION)) items.unshift({ id: MAIN_SESSION, title: 'Main session', messageCount: 0 });
+      select.innerHTML = items.map((s) => `<option value="${esc(s.id)}" ${s.id === state.sessionId ? 'selected' : ''}>${esc(s.title || s.id)} (${s.messageCount || 0})</option>`).join('');
+    }
+    const modelSelect = $('#model-select');
+    if (modelSelect) {
+      const configured = models.models.filter((m) => m.configured);
+      const current = session.model || `${models.defaultProvider}/${models.models.find((m) => m.provider === models.defaultProvider)?.model || ''}`;
+      modelSelect.innerHTML = configured.length
+        ? configured.map((m) => `<option value="${esc(m.value)}" ${m.value === current ? 'selected' : ''}>${esc(m.label)} · ${esc(m.model)}</option>`).join('')
+        : '<option value="">No provider — demo mode</option>';
+    }
+  } catch (err) {
+    const log = $('#chat-log');
+    if (log) log.innerHTML = `<div class="empty">${esc(err.message)}</div>`;
+  }
+}
+
+async function sendChat(text) {
+  if (!text.trim() || state.sending) return;
+  const disabled = state.overview?.demoMode;
+  state.sending = true;
+  state.messages.push({ role: 'user', content: text });
+  renderChatLog();
+  const input = $('#chat-input');
+  if (input) { input.value = ''; input.style.height = 'auto'; }
+  try {
+    const result = await api('/api/chat', { method: 'POST', body: { text, sessionId: state.sessionId } });
+    state.messages.push({ role: 'assistant', content: result.reply, toolTrace: result.trace, provider: result.provider, model: result.model });
+    if (result.demo) await refreshOverview();
+  } catch (err) {
+    state.messages.push({ role: 'assistant', content: `**Error:** ${err.message}` });
+    toast(err.message, true);
+  } finally {
+    state.sending = false;
+    renderChatLog();
+    loadChat();
+  }
+  return disabled;
+}
+
+async function switchModel(value) {
+  if (!value) return;
+  try {
+    const result = await api('/api/chat', { method: 'POST', body: { text: `/model ${value}`, sessionId: state.sessionId } });
+    toast(result.reply.split('\n')[0]);
+    await refreshOverview();
+    await loadChat();
+  } catch (err) {
+    toast(err.message, true);
+  }
+}
+
+function pageChat() {
+  return `<div class="chat-shell">
+    <div class="chat-toolbar">
+      <select id="session-select" style="max-width:280px" title="Session"></select>
+      <select id="model-select" style="max-width:250px" title="Model"></select>
+      <button id="new-session" class="btn small">+ New session</button>
+      <div class="spacer"></div>
+      <a class="btn small ghost" href="#/settings">AI Providers</a>
+    </div>
+    <div id="chat-log" class="chat-log"></div>
+    <div class="suggestions" id="suggestions">
+      <button data-prompt="/status">/status</button>
+      <button data-prompt="List the tools you can use and what they do.">What can you do?</button>
+      <button data-prompt="Check the health of this gateway and show disk and memory use.">Check system health</button>
+    </div>
+    <form class="composer" id="composer">
+      <textarea id="chat-input" rows="1" placeholder="Message your claw… (Enter to send, Shift+Enter for new line)"></textarea>
+      <button class="btn primary" type="submit" id="send-btn">Send</button>
+    </form>
+  </div>`;
+}
+
+async function mountChat() {
+  await refreshOverview();
+  await loadChat();
+  renderChatLog();
+
+  $('#session-select')?.addEventListener('change', async (e) => {
+    state.sessionId = e.target.value;
+    await loadChat();
+  });
+  $('#model-select')?.addEventListener('change', (e) => switchModel(e.target.value));
+  $('#new-session')?.addEventListener('click', async () => {
+    try {
+      const { session } = await api('/api/sessions', { method: 'POST', body: { title: 'New session' } });
+      state.sessionId = session.id;
+      state.messages = [];
+      await loadChat();
+      renderChatLog();
+      toast('New session ready. Channel messages still use the main session.');
+    } catch (err) {
+      toast(err.message, true);
+    }
+  });
+  const form = $('#composer');
+  const input = $('#chat-input');
+  form?.addEventListener('submit', (e) => {
+    e.preventDefault();
+    sendChat(input.value);
+  });
+  input?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      sendChat(input.value);
+    }
+  });
+  input?.addEventListener('input', () => {
+    input.style.height = 'auto';
+    input.style.height = `${Math.min(input.scrollHeight, 180)}px`;
+  });
+  $('#suggestions')?.addEventListener('click', (e) => {
+    const button = e.target.closest('button[data-prompt]');
+    if (button) sendChat(button.dataset.prompt);
+  });
+}
+
+/* ============================== OVERVIEW ============================== */
+const pageOverview = () => `<div id="overview-body"><div class="empty">Loading overview…</div></div>`;
+
+async function mountOverview() {
+  const body = $('#overview-body');
+  try {
+    await refreshOverview();
+    const o = state.overview;
+    const providers = await api('/api/config');
+    const byDay = Object.entries((await api('/api/usage')).byDay || {}).slice(-7);
+    const maxDay = Math.max(1, ...byDay.map(([, d]) => d.tokensIn + d.tokensOut));
+    body.innerHTML = `
+      ${o.demoMode ? `<div class="notice" style="margin-bottom:14px">Demo mode. The dashboard, channels and tools run now. Add any AI key to give the claw a brain.</div>` : ''}
+      <div class="grid two">
+        <div class="card">
+          <h2>Gateway Access</h2>
+          <div class="kv">
+            <div><span>WebSocket URL</span><span class="mono wrap">${esc(o.gateway.wsUrl)}</span></div>
+            <div><span>HTTP URL</span><span class="mono wrap">${esc(o.gateway.httpUrl)}</span></div>
+            <div><span>Access</span><span>Open gateway (no token)</span></div>
+            <div><span>Port</span><span class="mono">${o.gateway.port}</span></div>
+            <div><span>Database</span><span>${o.db?.enabled ? `Postgres · ${esc(o.db.host)}` : 'Data folder'}</span></div>
+          </div>
+          <div class="row" style="margin-top:12px">
+            <button class="btn small" id="copy-ws">Copy WS URL</button>
+            <a class="btn small ghost" href="#/settings">Show settings</a>
+          </div>
+        </div>
+        <div class="card">
+          <h2>Snapshot</h2>
+          <div class="kv">
+            <div><span>Status</span><span>${statusBadge(o.snapshot.status)}</span></div>
+            <div><span>Uptime</span><span>${fmtUptime(o.snapshot.uptime)}</span></div>
+            <div><span>Tick</span><span class="mono">${esc(o.snapshot.tick.slice(11, 19))} UTC</span></div>
+            <div><span>Channels</span><span>${esc(o.snapshot.channels)}</span></div>
+            <div><span>Model</span><span class="mono wrap">${esc(o.snapshot.provider === 'none' ? 'none (demo)' : `${o.snapshot.provider}/${o.snapshot.model}`)}</span></div>
+          </div>
+        </div>
+      </div>
+      <div class="grid four" style="margin-top:14px">
+        <div class="card"><h2>Cost</h2><div class="metric">${fmtMoney(o.cost.cost)}</div><div class="muted small">${(o.cost.tokensIn + o.cost.tokensOut).toLocaleString()} tokens</div></div>
+        <div class="card"><h2>Sessions</h2><div class="metric">${o.sessions.count}</div><div class="muted small">${o.sessions.messages} messages</div></div>
+        <div class="card"><h2>Skills</h2><div class="metric">${o.skills.enabled ?? o.skills.count}</div><div class="muted small">${o.skills.count} installed · ${o.skills.enabled} on</div></div>
+        <div class="card"><h2>Tools</h2><div class="metric">${o.tools.count}</div><div class="muted small">${o.tools.hexstrike} HexStrike · ${o.tools.kali || 0} Kali</div></div>
+      </div>
+      <div class="grid two" style="margin-top:14px">
+        <div class="card">
+          <h2>Providers</h2>
+          <div class="status-list">
+            ${providers.providers.map((p) => `<div class="row between">
+              <div><b>${esc(p.label)}</b><div class="muted small">${esc(p.model)}${p.source === 'env' ? ' · env key' : ''}</div></div>
+              ${p.configured ? '<span class="badge green">ready</span>' : '<span class="badge">no key</span>'}
+            </div>`).join('')}
+          </div>
+          <a class="btn small" href="#/settings" style="margin-top:12px">Manage providers</a>
+        </div>
+        <div class="card">
+          <h2>Usage · last 7 days</h2>
+          ${byDay.length ? byDay.map(([day, d]) => `<div style="margin-bottom:10px">
+            <div class="row between small"><span class="muted">${esc(day)}</span><span class="muted">${((d.tokensIn + d.tokensOut) / 1000).toFixed(1)}k tokens</span></div>
+            <div class="bar" style="margin-top:4px"><i style="width:${Math.max(2, Math.round(((d.tokensIn + d.tokensOut) / maxDay) * 100))}%"></i></div>
+          </div>`).join('') : '<p class="muted small">No usage yet. Send a message in Chat.</p>'}
+        </div>
+      </div>`;
+    $('#copy-ws')?.addEventListener('click', () => {
+      navigator.clipboard.writeText(o.gateway.wsUrl).then(() => toast('WebSocket URL copied.'));
+    });
+  } catch (err) {
+    body.innerHTML = `<div class="notice red">${esc(err.message)}</div>`;
+  }
+}
+
+/* ============================== CHANNELS ============================== */
+const pageChannels = () => `<div id="channels-body"><div class="empty">Loading channels…</div></div>`;
+
+function channelCard(ch, cfgChannel) {
+  let actions = '';
+  let extra = '';
+  if (ch.id === 'whatsapp') {
+    actions = `<div class="row">
+      <button class="btn small primary" data-wa="connect">${ch.connected ? 'Restart' : 'Connect WhatsApp'}</button>
+      <button class="btn small danger" data-wa="logout">Log out</button>
+    </div>`;
+    extra = `<div style="margin-top:12px" data-wa-qr>${ch.qr ? `<img class="qr" alt="WhatsApp QR code" src="${ch.qr}" />` : `<div class="qr-empty">${ch.connected ? 'Connected. No QR needed.' : 'QR code appears here after you click Connect.'}</div>`}</div>`;
+  }
+  if (ch.id === 'telegram') {
+    actions = `<div class="field" style="margin-bottom:8px"><label>Bot token</label><input type="password" data-token="telegram" placeholder="${esc(cfgChannel.telegramTokenMasked || '123456:ABC-DEF…')}" /></div>
+      <div class="row"><button class="btn small primary" data-save="telegram">Save &amp; connect</button><button class="btn small danger" data-off="telegram">Disconnect</button><button class="btn small danger" data-remove="telegram">Remove bot</button></div>`;
+  }
+  if (ch.id === 'discord') {
+    actions = `<div class="field" style="margin-bottom:8px"><label>Bot token</label><input type="password" data-token="discord" placeholder="${esc(cfgChannel.discordTokenMasked || 'Bot token from discord.com/developers')}" /></div>
+      <div class="row"><button class="btn small primary" data-save="discord">Save &amp; connect</button><button class="btn small danger" data-off="discord">Disconnect</button><button class="btn small danger" data-remove="discord">Remove bot</button></div>
+      <p class="muted small" style="margin-top:8px">Enable the Message Content intent. In servers, mention the bot.</p>`;
+  }
+  if (ch.id === 'slack') {
+    actions = `<div class="inline-fields"><div class="field"><label>Bot token</label><input type="password" data-token="slack-bot" placeholder="${esc(cfgChannel.slackBotTokenMasked || 'xoxb-…')}" /></div>
+      <div class="field"><label>Signing secret</label><input type="password" data-token="slack-secret" placeholder="Signing secret" /></div></div>
+      <div class="row"><button class="btn small primary" data-save="slack">Save</button><button class="btn small" data-slack-test>Test auth</button><button class="btn small danger" data-off="slack">Disconnect</button><button class="btn small danger" data-remove="slack">Remove bot</button></div>
+      <p class="muted small" style="margin-top:8px">Events URL: <code>${esc(location.origin)}/api/channels/slack/events</code><br/>Slash command URL: <code>${esc(location.origin)}/api/channels/slack/command</code></p>`;
+  }
+  if (ch.id === 'webchat') {
+    actions = `<a class="btn small" href="#/chat">Open chat</a>`;
+  }
+  return `<div class="card">
+    <div class="row between" style="margin-bottom:8px">
+      <div class="row"><span class="channel-icon">${({ whatsapp: '🟢', telegram: '✈️', discord: '🎮', slack: '💼', webchat: '💬' })[ch.id] || '💬'}</span>
+        <div><h3 style="font-size:15px">${esc(ch.label)}</h3><div class="muted small">${esc(ch.detail || '')}${ch.me ? ` · ${esc(ch.me)}` : ''}</div></div>
+      </div>
+      <div data-channel-badge="${ch.id}">${statusBadge(ch.status)}</div>
+    </div>
+    ${extra}
+    ${actions}
+  </div>`;
+}
+
+async function mountChannels() {
+  const body = $('#channels-body');
+  const load = async (rerender = false) => {
+    try {
+      const [data] = await Promise.all([api('/api/channels'), api('/api/config')]);
+      state.channels = data;
+      if (rerender) {
+        body.innerHTML = `<div class="grid">${data.channels.map((ch) => channelCard(ch, data)).join('')}</div>`;
+        bind();
+      } else {
+        data.channels.forEach((ch) => {
+          const badge = $(`[data-channel-badge="${ch.id}"]`);
+          if (badge) badge.innerHTML = statusBadge(ch.status);
+          if (ch.id === 'whatsapp') {
+            const qrBox = $('[data-wa-qr]');
+            if (qrBox) {
+              qrBox.innerHTML = ch.qr
+                ? `<img class="qr" alt="WhatsApp QR code" src="${ch.qr}" />`
+                : `<div class="qr-empty">${ch.connected ? 'Connected. No QR needed.' : esc(ch.detail || 'QR code appears here after you click Connect.')}</div>`;
+            }
+          }
+        });
+      }
+    } catch (err) {
+      body.innerHTML = `<div class="notice red">${esc(err.message)}</div>`;
+    }
+  };
+
+  const bind = () => {
+    $('[data-wa="connect"]')?.addEventListener('click', async (e) => {
+      e.target.disabled = true;
+      try {
+        await api('/api/channels/whatsapp/connect', { method: 'POST' });
+        toast('WhatsApp starting. The QR code will appear in a moment.');
+        await load(true);
+      } catch (err) {
+        toast(err.message, true);
+        e.target.disabled = false;
+      }
+    });
+    $('[data-wa="logout"]')?.addEventListener('click', async () => {
+      try {
+        await api('/api/channels/whatsapp/logout', { method: 'POST' });
+        toast('WhatsApp logged out.');
+        await load(true);
+      } catch (err) {
+        toast(err.message, true);
+      }
+    });
+    $$('[data-save]').forEach((button) => button.addEventListener('click', async () => {
+      const id = button.dataset.save;
+      const payload = { enabled: true };
+      if (id === 'telegram') payload.token = $('[data-token="telegram"]')?.value || '';
+      if (id === 'discord') payload.token = $('[data-token="discord"]')?.value || '';
+      if (id === 'slack') {
+        payload.botToken = $('[data-token="slack-bot"]')?.value || '';
+        payload.signingSecret = $('[data-token="slack-secret"]')?.value || '';
+      }
+      try {
+        await api(`/api/channels/${id}`, { method: 'POST', body: payload });
+        toast(`${id} saved.`);
+        await load(true);
+      } catch (err) {
+        toast(err.message, true);
+      }
+    }));
+    $$('[data-off]').forEach((button) => button.addEventListener('click', async () => {
+      try {
+        await api(`/api/channels/${button.dataset.off}`, { method: 'POST', body: { enabled: false } });
+        toast('Channel stopped.');
+        await load(true);
+      } catch (err) {
+        toast(err.message, true);
+      }
+    }));
+    $('[data-slack-test]')?.addEventListener('click', async () => {
+      try {
+        const res = await api('/api/channels/slack/test', { method: 'POST' });
+        toast(res.message, !res.ok);
+      } catch (err) {
+        toast(err.message, true);
+      }
+    });
+    $$('[data-remove]').forEach((button) => button.addEventListener('click', async () => {
+      const id = button.dataset.remove;
+      try {
+        await api(`/api/channels/${id}`, {
+          method: 'POST',
+          body: { enabled: false, token: '__clear__', botToken: '__clear__', signingSecret: '__clear__' },
+        });
+        toast(`${id} bot removed.`);
+        await load(true);
+      } catch (err) {
+        toast(err.message, true);
+      }
+    }));
+  };
+
+  await load(true);
+  addTimer(() => load(false), 5000);
+}
+
+/* ============================== INSTANCES ============================== */
+const pageInstances = () => `<div id="instances-body"><div class="empty">Loading instances…</div></div>`;
+
+async function mountInstances() {
+  const body = $('#instances-body');
+  try {
+    const data = await api('/api/instances');
+    body.innerHTML = `<div class="grid">
+      ${data.instances.map((inst) => `<div class="card">
+        <div class="row between"><h3>${esc(inst.name)}</h3>${statusBadge(inst.status)}</div>
+        <p class="muted small" style="margin:6px 0 0">${esc(inst.detail)}</p>
+        ${inst.uptime ? `<p class="muted small" style="margin:4px 0 0">Uptime ${fmtUptime(inst.uptime)} · ${inst.memoryMb} MB RSS</p>` : ''}
+      </div>`).join('')}
+    </div>
+    <div class="card" style="margin-top:14px">
+      <h2>Host</h2>
+      <div class="kv">
+        <div><span>Platform</span><span>${esc(data.host.platform)}</span></div>
+        <div><span>CPUs</span><span>${data.host.cpus}</span></div>
+        <div><span>Memory</span><span>${data.host.freeMemMb} MB free of ${data.host.totalMemMb} MB</span></div>
+        <div><span>Data folder</span><span class="mono wrap">${esc(data.host.dataDir)} ${data.host.dataWritable ? '' : '(read-only)'}</span></div>
+        <div><span>Workspace</span><span class="mono wrap">${esc(data.host.workspace)}</span></div>
+      </div>
+      ${data.host.dataWritable ? '' : '<div class="notice" style="margin-top:12px">The data folder is not writable. On Render free tier, add a disk (Starter plan) and set OPENCLAW_DATA_DIR=/data to keep settings after restart.</div>'}
+    </div>`;
+  } catch (err) {
+    body.innerHTML = `<div class="notice red">${esc(err.message)}</div>`;
+  }
+}
+
+/* ============================== SESSIONS ============================== */
+const pageSessions = () => `<div id="sessions-body"><div class="empty">Loading sessions…</div></div>`;
+
+async function mountSessions() {
+  const body = $('#sessions-body');
+  const load = async () => {
+    const { sessions } = await api('/api/sessions');
+    body.innerHTML = `<div class="card">
+      <div class="row between" style="margin-bottom:10px">
+        <h2 style="margin:0">All sessions</h2>
+        <button class="btn small" id="new-session-page">+ New session</button>
+      </div>
+      ${sessions.length ? `<div style="overflow-x:auto"><table>
+        <thead><tr><th>Session</th><th>Channel</th><th>Messages</th><th>Model</th><th>Updated</th><th></th></tr></thead>
+        <tbody>${sessions.map((s) => `<tr>
+          <td><b>${esc(s.title || s.id)}</b><div class="muted small mono">${esc(s.id)}</div></td>
+          <td>${esc(s.channel)}</td>
+          <td>${s.messageCount}</td>
+          <td class="mono small">${esc(s.model || '—')}</td>
+          <td class="muted small">${ago(s.updatedAt)}</td>
+          <td><div class="row" style="gap:6px;flex-wrap:nowrap"><button class="btn small" data-open="${esc(s.id)}">Open</button><button class="btn small danger" data-del="${esc(s.id)}">${s.id === MAIN_SESSION ? 'Clear' : 'Delete'}</button></div></td>
+        </tr>`).join('')}</tbody>
+      </table></div>` : '<p class="muted">No sessions yet.</p>'}
+    </div>`;
+    $('#new-session-page')?.addEventListener('click', async () => {
+      const { session } = await api('/api/sessions', { method: 'POST', body: { title: 'New session' } });
+      state.sessionId = session.id;
+      await load();
+      toast('Session created.');
+    });
+    $$('[data-open]').forEach((button) => button.addEventListener('click', () => {
+      state.sessionId = button.dataset.open;
+      location.hash = '#/chat';
+    }));
+    $$('[data-del]').forEach((button) => button.addEventListener('click', async () => {
+      try {
+        await api(`/api/sessions/${encodeURIComponent(button.dataset.del)}`, { method: 'DELETE' });
+        toast('Session cleared.');
+        await load();
+      } catch (err) {
+        toast(err.message, true);
+      }
+    }));
+  };
+  try {
+    await load();
+  } catch (err) {
+    body.innerHTML = `<div class="notice red">${esc(err.message)}</div>`;
+  }
+}
+
+/* ============================== USAGE ============================== */
+const pageUsage = () => `<div id="usage-body"><div class="empty">Loading usage…</div></div>`;
+
+async function mountUsage() {
+  const body = $('#usage-body');
+  try {
+    const data = await api('/api/usage');
+    const providers = Object.entries(data.byProvider || {});
+    const days = Object.entries(data.byDay || {}).slice(-14);
+    const maxDay = Math.max(1, ...days.map(([, d]) => d.tokensIn + d.tokensOut));
+    body.innerHTML = `
+      <div class="grid three">
+        <div class="card"><h2>Total tokens</h2><div class="metric">${(data.total.tokensIn + data.total.tokensOut).toLocaleString()}</div><div class="muted small">${data.total.tokensIn.toLocaleString()} in · ${data.total.tokensOut.toLocaleString()} out</div></div>
+        <div class="card"><h2>Estimated cost</h2><div class="metric">${fmtMoney(data.total.cost)}</div><div class="muted small">Estimates for common models</div></div>
+        <div class="card"><h2>Activity</h2><div class="metric">${data.messages}</div><div class="muted small">messages in ${data.sessions} sessions</div></div>
+      </div>
+      <div class="card" style="margin-top:14px">
+        <h2>By provider</h2>
+        ${providers.length ? `<div style="overflow-x:auto"><table><thead><tr><th>Provider</th><th>Requests</th><th>Tokens in</th><th>Tokens out</th><th>Cost</th></tr></thead><tbody>
+          ${providers.map(([name, p]) => `<tr><td>${esc(name)}</td><td>${p.requests}</td><td>${p.tokensIn.toLocaleString()}</td><td>${p.tokensOut.toLocaleString()}</td><td>${fmtMoney(p.cost)}</td></tr>`).join('')}
+        </tbody></table></div>` : '<p class="muted small">No requests yet.</p>'}
+      </div>
+      <div class="card" style="margin-top:14px">
+        <h2>Daily tokens</h2>
+        ${days.length ? days.map(([day, d]) => `<div style="margin-bottom:10px">
+          <div class="row between small"><span class="muted">${esc(day)}</span><span class="muted">${(d.tokensIn + d.tokensOut).toLocaleString()} tokens · ${fmtMoney(d.cost)}</span></div>
+          <div class="bar" style="margin-top:4px"><i style="width:${Math.max(2, Math.round(((d.tokensIn + d.tokensOut) / maxDay) * 100))}%"></i></div>
+        </div>`).join('') : '<p class="muted small">No usage yet.</p>'}
+      </div>`;
+  } catch (err) {
+    body.innerHTML = `<div class="notice red">${esc(err.message)}</div>`;
+  }
+}
+
+/* ============================== CRON ============================== */
+const pageCron = () => `<div class="grid two">
+    <div class="card">
+      <h2>New cron job</h2>
+      <form id="cron-form">
+        <div class="field"><label>Name</label><input name="name" placeholder="Morning briefing" /></div>
+        <div class="field"><label>Schedule (UTC, 5-field cron)</label><input name="schedule" placeholder="0 8 * * *" required /><p class="muted small" style="margin:4px 0 0">Examples: <code>*/30 * * * *</code>, <code>0 8 * * 1-5</code></p></div>
+        <div class="field"><label>Prompt</label><textarea name="prompt" rows="3" placeholder="Summarize my unread messages and the weather." required></textarea></div>
+        <button class="btn primary" type="submit">Create job</button>
+      </form>
+    </div>
+    <div class="card">
+      <h2>Jobs</h2>
+      <div id="cron-list" class="list"><p class="muted small">Loading…</p></div>
+    </div>
+  </div>`;
+
+async function mountCron() {
+  const list = $('#cron-list');
+  const load = async () => {
+    try {
+      const { jobs } = await api('/api/cron');
+      list.innerHTML = jobs.length ? jobs.map((job) => `<div class="list-item">
+        <div class="row between"><b>${esc(job.name)}</b><span class="badge ${job.enabled ? 'green' : ''}">${job.enabled ? 'on' : 'paused'}</span></div>
+        <p class="mono small">${esc(job.schedule)} UTC${job.nextRun ? ` · next ${fmtTime(job.nextRun)}` : ''}</p>
+        <p style="margin:6px 0">${esc(job.prompt.slice(0, 160))}</p>
+        ${job.lastRun ? `<p class="muted small">Last run ${fmtTime(job.lastRun)}</p><p class="muted small wrap">${esc(job.lastResult.slice(0, 220))}</p>` : ''}
+        <div class="row" style="margin-top:8px">
+          <button class="btn small" data-run="${job.id}">Run now</button>
+          <button class="btn small" data-toggle="${job.id}" data-enabled="${job.enabled}">${job.enabled ? 'Pause' : 'Resume'}</button>
+          <button class="btn small danger" data-del="${job.id}">Delete</button>
+        </div>
+      </div>`).join('') : '<p class="muted small">No jobs yet.</p>';
+
+      $$('[data-run]').forEach((b) => b.addEventListener('click', async () => {
+        b.disabled = true;
+        b.textContent = 'Running…';
+        try {
+          const res = await api(`/api/cron/${b.dataset.run}/run`, { method: 'POST' });
+          toast(res.reply.slice(0, 140));
+        } catch (err) {
+          toast(err.message, true);
+        }
+        await load();
+      }));
+      $$('[data-toggle]').forEach((b) => b.addEventListener('click', async () => {
+        await api(`/api/cron/${b.dataset.toggle}`, { method: 'PATCH', body: { enabled: b.dataset.enabled !== 'true' } });
+        await load();
+      }));
+      $$('[data-del]').forEach((b) => b.addEventListener('click', async () => {
+        await api(`/api/cron/${b.dataset.del}`, { method: 'DELETE' });
+        toast('Job deleted.');
+        await load();
+      }));
+    } catch (err) {
+      list.innerHTML = `<div class="notice red">${esc(err.message)}</div>`;
+    }
+  };
+
+  $('#cron-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const form = e.target;
+    try {
+      await api('/api/cron', { method: 'POST', body: { name: form.name.value, schedule: form.schedule.value, prompt: form.prompt.value } });
+      form.reset();
+      toast('Job created.');
+      await load();
+    } catch (err) {
+      toast(err.message, true);
+    }
+  });
+  await load();
+}
+
+/* ============================== AGENTS ============================== */
+const pageAgents = () => `<div id="agents-body"><div class="empty">Loading agents…</div></div>`;
+
+async function mountAgents() {
+  const body = $('#agents-body');
+  const load = async () => {
+    const { agents } = await api('/api/agents');
+    body.innerHTML = `<div class="grid">${agents.map((agent) => `<div class="card">
+      <div class="row between"><h3>${esc(agent.name)}</h3><span class="badge">${esc(agent.session)}</span></div>
+      <p class="muted small" style="margin:6px 0 12px">${esc(agent.description)}</p>
+      <div class="kv"><div><span>Model</span><span class="mono wrap">${esc(agent.effectiveModel)}</span></div></div>
+      <div class="field" style="margin-top:12px"><label>Override model for this agent</label><input data-model="${agent.id}" value="${esc(agent.model)}" placeholder="openrouter/auto or gpt-4o" /></div>
+      <button class="btn small primary" data-save-agent="${agent.id}">Save</button>
+    </div>`).join('')}</div>`;
+    $$('[data-save-agent]').forEach((b) => b.addEventListener('click', async () => {
+      try {
+        await api(`/api/agents/${b.dataset.saveAgent}`, { method: 'PATCH', body: { model: $(`[data-model="${b.dataset.saveAgent}"]`).value } });
+        toast('Agent saved.');
+        await load();
+      } catch (err) {
+        toast(err.message, true);
+      }
+    }));
+  };
+  try {
+    await load();
+  } catch (err) {
+    body.innerHTML = `<div class="notice red">${esc(err.message)}</div>`;
+  }
+}
+
+/* ============================== SKILLS ============================== */
+const pageSkills = () => `<div class="stack">
+    <div class="card">
+      <h2>Install a skill</h2>
+      <p class="muted small" style="margin:0 0 10px">Paste a GitHub URL of a skill or skills repo, or type the name of a bundled skill to turn it on.</p>
+      <form id="skill-install-form" class="row">
+        <input id="skill-source" placeholder="https://github.com/owner/repo or skill name" style="flex:1;min-width:220px" />
+        <button class="btn primary" type="submit">Install skill</button>
+      </form>
+    </div>
+    <div class="card">
+      <div class="row between" style="margin-bottom:12px">
+        <h2 style="margin:0">Skills <span id="skill-count" class="muted"></span></h2>
+        <input id="skill-search" placeholder="Filter skills…" style="max-width:240px" />
+      </div>
+      <div id="skills-list" class="grid two"><p class="muted small">Loading…</p></div>
+    </div>
+  </div>`;
+
+async function mountSkills() {
+  const list = $('#skills-list');
+  let skills = [];
+  const render = (items) => {
+    list.innerHTML = items.length ? items.map((s) => `<div class="list-item">
+      <div class="row between" style="margin-bottom:4px">
+        <div class="row" style="gap:8px"><span class="dot ${s.enabled ? 'green' : 'red'}"></span><h3 style="margin:0">${esc(s.name)}</h3></div>
+        <div class="row" style="gap:6px">
+          <button class="btn small" data-skill-toggle="${esc(s.id)}" data-enabled="${s.enabled}">${s.enabled ? 'Disable' : 'Enable'}</button>
+          <button class="btn small danger" data-skill-remove="${esc(s.id)}">${s.installed ? 'Uninstall' : 'Remove'}</button>
+        </div>
+      </div>
+      <p>${esc(s.description || 'No description')}</p>
+      <p class="muted small">${s.installed ? 'Installed in /data/skills' : 'Bundled with the image'}</p>
+    </div>`).join('') : '<p class="muted small">No skills found. The Docker image copies the OpenClaw skills folder.</p>';
+  };
+
+  const load = async () => {
+    const data = await api('/api/skills');
+    skills = data.skills;
+    state.skills = data.skills;
+    $('#skill-count').textContent = `(${data.enabled}/${data.count} on)`;
+    render(skills);
+  };
+
+  const bind = () => {
+    $$('[data-skill-toggle]').forEach((button) => button.addEventListener('click', async () => {
+      button.disabled = true;
+      try {
+        await api(`/api/skills/${encodeURIComponent(button.dataset.skillToggle)}`, {
+          method: 'PATCH',
+          body: { enabled: button.dataset.enabled !== 'true' },
+        });
+        await load();
+        bind();
+        toast('Skill updated.');
+      } catch (err) {
+        toast(err.message, true);
+        button.disabled = false;
+      }
+    }));
+    $$('[data-skill-remove]').forEach((button) => button.addEventListener('click', async () => {
+      button.disabled = true;
+      try {
+        const res = await api(`/api/skills/${encodeURIComponent(button.dataset.skillRemove)}`, { method: 'DELETE' });
+        toast(res.message || 'Skill removed.');
+        await load();
+        bind();
+      } catch (err) {
+        toast(err.message, true);
+        button.disabled = false;
+      }
+    }));
+    $('#skill-search')?.addEventListener('input', (e) => {
+      const q = e.target.value.toLowerCase();
+      render(skills.filter((s) => `${s.name} ${s.description}`.toLowerCase().includes(q)));
+      bind();
+    });
+  };
+
+  try {
+    await load();
+    bind();
+    $('#skill-install-form')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const source = $('#skill-source').value.trim();
+      if (!source) return;
+      const button = e.target.querySelector('button');
+      button.disabled = true;
+      button.textContent = 'Installing…';
+      try {
+        const res = await api('/api/skills/install', { method: 'POST', body: { source } });
+        toast(res.message || 'Skill installed.');
+        $('#skill-source').value = '';
+        await load();
+        bind();
+      } catch (err) {
+        toast(err.message, true);
+      } finally {
+        button.disabled = false;
+        button.textContent = 'Install skill';
+      }
+    });
+  } catch (err) {
+    list.innerHTML = `<div class="notice red">${esc(err.message)}</div>`;
+  }
+}
+
+/* ============================== TOOLS ============================== */
+const pageTools = () => `<div id="tools-body"><div class="empty">Loading tools…</div></div>`;
+
+let modalJob = null;
+
+function closeModal() {
+  $('#modal')?.classList.add('hidden');
+  modalJob = null;
+}
+
+function openRunModal(job) {
+  modalJob = job;
+  $('#modal-title').textContent = `Run ${job.label}`;
+  const targetField = job.kind === 'kali' && job.targetKind !== 'none'
+    ? `<div class="field"><label>Target ${job.targetKind === 'url' ? '(URL or host)' : '(host, IP or CIDR)'}</label><input id="tool-target" placeholder="${job.targetKind === 'url' ? 'https://example.com' : 'example.com'}" autocomplete="off" /></div>`
+    : '';
+  const argsField = job.kind === 'mcp'
+    ? `<div class="field"><label>Arguments (JSON)</label><textarea id="tool-args" rows="4" spellcheck="false">${esc(JSON.stringify(job.args || { target: '' }, null, 2))}</textarea></div>`
+    : '';
+  $('#modal-fields').innerHTML = `${targetField}${argsField}<p class="muted small" style="margin:0">Use these tools only on systems you own or have permission to test.</p>`;
+  const out = $('#modal-output');
+  out.textContent = '';
+  out.classList.add('hidden');
+  $('#modal-status').textContent = '';
+  $('#modal-run').disabled = false;
+  $('#modal').classList.remove('hidden');
+  setTimeout(() => ($('#tool-target') || $('#tool-args'))?.focus(), 60);
+}
+
+async function runModalJob() {
+  if (!modalJob) return;
+  const body = { kind: modalJob.kind, id: modalJob.id };
+  if (modalJob.kind === 'kali') body.target = $('#tool-target')?.value || '';
+  if (modalJob.kind === 'mcp') {
+    body.server = modalJob.server;
+    try {
+      body.args = JSON.parse($('#tool-args')?.value || '{}');
+    } catch {
+      toast('Arguments must be valid JSON.', true);
+      return;
+    }
+  }
+  const button = $('#modal-run');
+  const out = $('#modal-output');
+  button.disabled = true;
+  $('#modal-status').textContent = 'Running…';
+  out.textContent = '';
+  out.classList.remove('hidden');
+  const started = Date.now();
+  try {
+    const res = await api('/api/tools/run', { method: 'POST', body });
+    out.textContent = `$ ${res.command || modalJob.label}\n\n${res.output || '(no output)'}`;
+    $('#modal-status').textContent = `exit ${res.exitCode} · ${((Date.now() - started) / 1000).toFixed(1)}s`;
+  } catch (err) {
+    out.textContent = `Error: ${err.message}`;
+    $('#modal-status').textContent = 'Failed';
+    toast(err.message, true);
+  } finally {
+    button.disabled = false;
+  }
+}
+
+function kaliCard(tool) {
+  return `<div class="list-item">
+    <div class="row between" style="margin-bottom:4px">
+      <div class="row" style="gap:8px"><span class="dot ${tool.installed ? 'green' : 'red'}"></span><b class="mono">${esc(tool.id)}</b><span class="badge">${esc(tool.category)}</span></div>
+      ${tool.runnable ? `<button class="btn small" data-run-kali="${esc(tool.id)}" data-target-kind="${esc(tool.kind)}" data-label="${esc(tool.label)}">Run</button>` : `<span class="muted small">${tool.installed ? 'shell only' : 'not installed'}</span>`}
+    </div>
+    <p>${esc(tool.description)}</p>
+  </div>`;
+}
+
+function mcpToolCard(tool) {
+  return `<div class="list-item">
+    <div class="row between" style="margin-bottom:4px">
+      <b class="mono">${esc(tool.name)}</b>
+      <button class="btn small" data-run-mcp="${esc(tool.rawName || tool.name)}" data-server="${esc(tool.source || 'hexstrike')}" data-label="${esc(tool.name)}">Run</button>
+    </div>
+    <p>${esc((tool.description || '').slice(0, 180))}</p>
+  </div>`;
+}
+
+async function mountTools() {
+  const body = $('#tools-body');
+  try {
+    const data = await api('/api/tools');
+    const hexstrike = data.hexstrike || [];
+    const kali = data.kali || [];
+    body.innerHTML = `
+      <div class="grid three">
+        <div class="card"><h2>Total tools</h2><div class="metric">${data.count}</div><div class="muted small">${data.native.length} native · ${hexstrike.length} MCP · ${kali.filter((t) => t.installed).length} Kali</div></div>
+        <div class="card"><h2>HexStrike MCP</h2><div class="metric" style="font-size:18px">${statusBadge(data.mcp.connected ? 'online' : data.mcp.installed ? 'offline' : 'not_installed')}</div><div class="muted small wrap">${esc(data.mcp.lastError || (data.mcp.connected ? `${data.mcp.toolCount} tools on ${data.mcp.serverUrl}` : 'Not running'))}</div></div>
+        <div class="card"><h2>Recent calls</h2><div class="metric">${data.recent.length}</div><div class="muted small">Shown below</div></div>
+      </div>
+      <div class="card" style="margin-top:14px">
+        <h2>Kali tools</h2>
+        <p class="muted small" style="margin:0 0 10px">Green dot = installed in this image. Click Run, enter a target, and read the output in the terminal view.</p>
+        <div class="grid two">${kali.map(kaliCard).join('')}</div>
+      </div>
+      <div class="card" style="margin-top:14px">
+        <h2>HexStrike tools ${hexstrike.length ? `(${hexstrike.length})` : ''}</h2>
+        ${hexstrike.length ? `<input id="tool-search" placeholder="Filter tools…" style="margin-bottom:12px" /><div id="hex-tools" class="grid two">${hexstrike.map(mcpToolCard).join('')}</div>` : `<div class="notice">HexStrike is not connected. ${esc(data.mcp.lastError || '')} Open Settings &gt; MCP Servers and click Connect HexStrike.</div>`}
+      </div>
+      <div class="card" style="margin-top:14px">
+        <h2>Native tools</h2>
+        <div class="grid two">${data.native.map((t) => `<div class="list-item"><h3 class="mono">${esc(t.name)}</h3><p>${esc(t.description)}</p></div>`).join('')}</div>
+      </div>
+      <div class="card" style="margin-top:14px">
+        <h2>Tool call log</h2>
+        ${data.recent.length ? `<div style="overflow-x:auto"><table><thead><tr><th>Tool</th><th>Result</th><th>When</th></tr></thead><tbody>${data.recent.map((r) => `<tr><td class="mono">${esc(r.name)}</td><td class="wrap">${esc(String(r.output).slice(0, 160))}</td><td class="muted small">${ago(r.at)}</td></tr>`).join('')}</tbody></table></div>` : '<p class="muted small">No tool calls yet.</p>'}
+      </div>`;
+
+    $$('[data-run-kali]').forEach((button) => button.addEventListener('click', () => {
+      openRunModal({
+        kind: 'kali',
+        id: button.dataset.runKali,
+        label: button.dataset.label,
+        targetKind: button.dataset.targetKind,
+      });
+    }));
+    $$('[data-run-mcp]').forEach((button) => button.addEventListener('click', () => {
+      openRunModal({
+        kind: 'mcp',
+        id: button.dataset.runMcp,
+        label: button.dataset.label,
+        server: button.dataset.server || 'hexstrike',
+        args: { target: '' },
+      });
+    }));
+    $('#tool-search')?.addEventListener('input', (e) => {
+      const q = e.target.value.toLowerCase();
+      const filtered = hexstrike.filter((t) => `${t.name} ${t.description}`.toLowerCase().includes(q));
+      $('#hex-tools').innerHTML = filtered.map(mcpToolCard).join('');
+    });
+  } catch (err) {
+    body.innerHTML = `<div class="notice red">${esc(err.message)}</div>`;
+  }
+}
+
+/* ============================== SETTINGS ============================== */
+const pageSettings = () => `<div id="settings-body"><div class="empty">Loading settings…</div></div>`;
+
+function providersPanel(cfg) {
+  return `<form id="settings-form" class="stack">
+    <div class="card">
+      <div class="row between" style="margin-bottom:4px">
+        <h2 style="margin:0">AI Providers</h2>
+        <span class="badge ${cfg.demoMode ? 'yellow' : 'green'}">${cfg.demoMode ? 'Demo Mode — no key' : `Active Provider: ${esc(cfg.defaultProvider)}`}</span>
+      </div>
+      <p class="muted small" style="margin:0 0 14px">All fields are optional. OpenRouter is the best start: one key opens many models. Keys are saved in the data folder and never shown again.</p>
+      ${cfg.providers.map((p) => `<div class="card" style="background:var(--bg-soft);margin-bottom:10px">
+        <div class="row between" style="margin-bottom:10px">
+          <div><b>${esc(p.label)}</b> <span class="muted small">${esc(p.hint)}</span></div>
+          <div class="row" style="gap:8px">${p.configured ? '<span class="badge green">saved</span>' : '<span class="badge">no key</span>'}<a class="small" href="${esc(p.url)}" target="_blank" rel="noreferrer">get key</a></div>
+        </div>
+        ${p.id === 'ollama'
+          ? `<div class="inline-fields"><div class="field"><label>Ollama base URL</label><input data-base="${p.id}" value="${esc(p.baseUrl)}" placeholder="http://127.0.0.1:11434" /></div><div class="field"><label>Model</label><input data-model="${p.id}" value="${esc(p.model)}" /></div></div>`
+          : `<div class="inline-fields"><div class="field"><label>API key</label><input type="password" autocomplete="off" data-key="${p.id}" placeholder="${esc(p.keyMasked || (p.source === 'env' ? 'Using environment key' : 'Paste key'))}" /></div><div class="field"><label>Default model</label><input data-model="${p.id}" value="${esc(p.model)}" /></div></div>`}
+        <div class="row"><button type="button" class="btn small" data-test="${p.id}">Test</button><span class="muted small" data-test-result="${p.id}">${p.configured ? 'Ready to test' : 'Add a key first'}</span></div>
+      </div>`).join('')}
+      <div class="inline-fields">
+        <div class="field"><label>Default provider</label><select data-default-provider>${cfg.providers.map((p) => `<option value="${p.id}" ${p.id === cfg.defaultProvider ? 'selected' : ''}>${esc(p.label)}${p.configured ? '' : ' (no key)'}</option>`).join('')}</select></div>
+        <div class="field"><label>Assistant name</label><input data-agent-name value="${esc(cfg.config.agentName || 'OpenClaw')}" /></div>
+      </div>
+      <div class="row">
+        <button class="btn primary" type="submit">Save providers</button>
+        <span class="muted small">Switching provider applies to new chats. Use <code>/model …</code> in chat for one session.</span>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Tools</h2>
+      <label class="row" style="margin-bottom:10px"><input type="checkbox" data-tool="shell" ${cfg.config.tools.shell !== false ? 'checked' : ''} style="width:auto" /> Shell and file tools</label>
+      <label class="row" style="margin-bottom:10px"><input type="checkbox" data-tool="browser" ${cfg.config.tools.browser !== false ? 'checked' : ''} style="width:auto" /> Browser (Playwright Chromium)</label>
+      <label class="row"><input type="checkbox" data-tool="hexstrike" ${cfg.config.tools.hexstrike !== false ? 'checked' : ''} style="width:auto" /> HexStrike security tools (use only on systems you own)</label>
+    </div>
+  </form>`;
+}
+
+const SETTINGS_TABS = [
+  ['providers', 'AI Providers'],
+  ['mcp', 'MCP Servers'],
+  ['gateway', 'Gateway'],
+];
+
+function gatewayPanel(cfg, mcp) {
+  const db = mcp?.db || {};
+  return `<div class="stack">
+    <div class="card">
+      <h2>Gateway</h2>
+      <div class="kv">
+        <div><span>Access</span><span>Open gateway, no token</span></div>
+        <div><span>WebSocket</span><span class="mono wrap">${esc(location.origin.replace('http', 'ws'))}/gateway</span></div>
+        <div><span>Health</span><span class="mono wrap">${esc(location.origin)}/health</span></div>
+        <div><span>Data folder</span><span class="mono wrap">${esc(cfg.dataDir)} ${cfg.dataWritable ? '' : '(read-only)'}</span></div>
+        <div><span>Storage</span><span>${db.enabled ? `Postgres · ${esc(db.host)}` : 'Data folder (no DATABASE_URL)'}</span></div>
+        <div><span>Env keys detected</span><span>${cfg.providers.filter((p) => p.source === 'env').map((p) => p.label).join(', ') || 'none'}</span></div>
+      </div>
+      ${cfg.dataWritable ? '' : '<div class="notice" style="margin-top:12px">The data folder is not writable. On Render free tier, data is lost on restart. Add a Render Postgres (DATABASE_URL) to keep settings.</div>'}
+    </div>
+    <div class="card">
+      <h2>Security tools</h2>
+      <p class="muted small" style="margin:0 0 10px">HexStrike, Kali and the shell tools can scan systems. Use them only on systems you own or have written permission to test.</p>
+      <a class="btn small" href="#/tools">Open Tools page</a>
+      <a class="btn small ghost" href="#/settings" data-open-mcp>MCP Servers</a>
+    </div>
+  </div>`;
+}
+
+function mcpSettingsPanel(data) {
+  if (!data) return '<div class="notice red">MCP status is not available.</div>';
+  const hex = (data.servers || []).find((s) => s.id === 'hexstrike') || { id: 'hexstrike', args: [] };
+  const tools = data.tools || [];
+  const custom = (data.servers || []).filter((s) => s.id !== 'hexstrike');
+  const kali = data.kali || [];
+  return `<div class="stack">
+    <div class="card">
+      <div class="row between" style="align-items:flex-start">
+        <div>
+          <h2 style="margin:0">HexStrike MCP</h2>
+          <p style="margin:6px 0 0">${hex.connected ? '<span class="badge green">Connected</span>' : '<span class="badge red">Disconnected</span>'} <span class="muted small">${hex.toolCount || 0} tools loaded</span></p>
+          <p class="muted small mono wrap" style="margin:6px 0 0">${esc([hex.command || 'python3', ...(hex.args || [])].join(' '))}</p>
+        </div>
+        <label class="switch" title="Turn HexStrike on or off"><input type="checkbox" data-mcp-toggle="hexstrike" ${hex.enabled ? 'checked' : ''} /><span class="slider"></span></label>
+      </div>
+      <div class="row" style="margin-top:12px">
+        <button class="btn primary" data-mcp-connect="hexstrike">Connect HexStrike</button>
+        <span class="muted small">${data.serverHealthy ? 'Server answers on ' + esc(data.serverUrl) : 'Server is not running yet'}</span>
+      </div>
+      ${data.lastError ? `<div class="notice red" style="margin-top:10px">${esc(data.lastError)}</div>` : ''}
+      ${tools.length ? `<details class="panel" style="margin-top:12px;background:var(--bg-soft)"><summary>Loaded tools (${tools.length})</summary><div class="grid two" style="margin-top:10px;max-height:340px;overflow:auto">${tools.map((t) => `<div class="list-item"><b class="mono small">${esc(t.name)}</b><p>${esc(String(t.description || '').slice(0, 140))}</p></div>`).join('')}</div></details>` : ''}
+    </div>
+    <div class="card">
+      <h2>Kali tools detected</h2>
+      <div class="grid two">${kali.map((t) => `<div class="row" style="gap:8px"><span class="dot ${t.installed ? 'green' : 'red'}"></span><span class="mono small">${esc(t.id)}</span><span class="muted small">${esc(t.label)}</span></div>`).join('')}</div>
+    </div>
+    <div class="card">
+      <h2>Custom MCP server</h2>
+      <form id="mcp-add-form">
+        <div class="inline-fields">
+          <div class="field"><label>Name</label><input name="id" placeholder="my-server" required /></div>
+          <div class="field"><label>Command</label><input name="command" placeholder="npx" required /></div>
+        </div>
+        <div class="field"><label>Args (JSON array)</label><input name="args" placeholder='["-y","@modelcontextprotocol/server-filesystem","/data"]' /></div>
+        <div class="field"><label>Env (JSON object)</label><input name="env" placeholder='{"KEY":"value"}' /></div>
+        <button class="btn primary" type="submit">Add server</button>
+      </form>
+      ${custom.length ? `<div class="grid" style="margin-top:12px">${custom.map((s) => `<div class="list-item">
+        <div class="row between"><b class="mono">${esc(s.id)}</b><div class="row">${s.connected ? '<span class="badge green">Connected</span>' : '<span class="badge red">Offline</span>'}<button class="btn small" data-mcp-connect="${esc(s.id)}">Connect</button><button class="btn small danger" data-mcp-remove="${esc(s.id)}">Remove</button></div></div>
+        <p class="mono small">${esc([s.command, ...(s.args || [])].join(' '))}</p>
+        ${s.lastError ? `<p class="small" style="color:var(--red)">${esc(s.lastError)}</p>` : ''}
+      </div>`).join('')}</div>` : '<p class="muted small" style="margin-top:10px">No custom MCP servers yet.</p>'}
+    </div>
+  </div>`;
+}
+
+function bindMcpTab() {
+  $$('[data-mcp-toggle]').forEach((input) => input.addEventListener('change', async () => {
+    input.disabled = true;
+    try {
+      await api(`/api/mcp/${input.dataset.mcpToggle}/toggle`, { method: 'POST', body: { enabled: input.checked } });
+      toast(input.checked ? 'HexStrike is on.' : 'HexStrike is off.');
+      await mountSettings();
+    } catch (err) {
+      toast(err.message, true);
+      input.disabled = false;
+    }
+  }));
+  $$('[data-mcp-connect]').forEach((button) => button.addEventListener('click', async () => {
+    const id = button.dataset.mcpConnect;
+    const label = button.textContent;
+    button.disabled = true;
+    button.textContent = 'Connecting…';
+    try {
+      await api(`/api/mcp/${id}/connect`, { method: 'POST' });
+      toast(`${id} connected.`);
+      await refreshOverview();
+      await mountSettings();
+    } catch (err) {
+      toast(err.message, true);
+      button.disabled = false;
+      button.textContent = label;
+    }
+  }));
+  $$('[data-mcp-remove]').forEach((button) => button.addEventListener('click', async () => {
+    button.disabled = true;
+    try {
+      await api(`/api/mcp/servers/${encodeURIComponent(button.dataset.mcpRemove)}`, { method: 'DELETE' });
+      toast('MCP server removed.');
+      await mountSettings();
+    } catch (err) {
+      toast(err.message, true);
+      button.disabled = false;
+    }
+  }));
+  $('#mcp-add-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const form = e.target;
+    let args = [];
+    let env = {};
+    try {
+      args = form.args.value.trim() ? JSON.parse(form.args.value) : [];
+      env = form.env.value.trim() ? JSON.parse(form.env.value) : {};
+    } catch {
+      toast('Args and Env must be valid JSON.', true);
+      return;
+    }
+    const button = form.querySelector('button');
+    button.disabled = true;
+    button.textContent = 'Adding…';
+    try {
+      const res = await api('/api/mcp/servers', {
+        method: 'POST',
+        body: { id: form.id.value, command: form.command.value, args, env },
+      });
+      toast(res.warning || 'MCP server added.');
+      await mountSettings();
+    } catch (err) {
+      toast(err.message, true);
+      button.disabled = false;
+      button.textContent = 'Add server';
+    }
+  });
+}
+
+function bindProvidersForm(cfg) {
+  const form = $('#settings-form');
+  $$('[data-test]').forEach((button) => button.addEventListener('click', async () => {
+    const id = button.dataset.test;
+    const target = $(`[data-test-result="${id}"]`);
+    const key = $(`[data-key="${id}"]`)?.value || '';
+    button.disabled = true;
+    target.textContent = 'Testing…';
+    try {
+      const res = await api('/api/config/test', { method: 'POST', body: { provider: id, apiKey: key || undefined } });
+      target.innerHTML = `<span style="color:var(--green)">✓ ${esc(res.message)}</span>`;
+    } catch (err) {
+      target.innerHTML = `<span style="color:var(--red)">✗ ${esc(err.message)}</span>`;
+    } finally {
+      button.disabled = false;
+    }
+  }));
+
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const providers = {};
+    for (const p of cfg.providers) {
+      providers[p.id] = {
+        apiKey: $(`[data-key="${p.id}"]`)?.value || '',
+        model: $(`[data-model="${p.id}"]`)?.value || '',
+        baseUrl: $(`[data-base="${p.id}"]`)?.value || '',
+      };
+    }
+    const tools = {};
+    $$('[data-tool]').forEach((input) => { tools[input.dataset.tool] = input.checked; });
+    try {
+      const res = await api('/api/config', {
+        method: 'PUT',
+        body: {
+          providers,
+          tools,
+          defaultProvider: $('[data-default-provider]').value,
+          agentName: $('[data-agent-name]').value,
+        },
+      });
+      toast(res.demoMode ? 'Saved. Still in demo mode: add at least one key.' : `Saved. Active provider: ${res.defaultProvider}`);
+      await refreshOverview();
+      await mountSettings();
+    } catch (err) {
+      toast(err.message, true);
+    }
+  });
+}
+
+async function mountSettings() {
+  const body = $('#settings-body');
+  try {
+    const cfg = await api('/api/config');
+    const mcp = await api('/api/mcp').catch(() => null);
+    const tab = state.settingsTab || 'providers';
+    const content = tab === 'mcp' ? mcpSettingsPanel(mcp) : tab === 'gateway' ? gatewayPanel(cfg, mcp) : providersPanel(cfg);
+    body.innerHTML = `<div class="tabs">${SETTINGS_TABS.map(([id, label]) => `<button data-tab="${id}" class="${id === tab ? 'active' : ''}">${label}</button>`).join('')}</div>${content}`;
+    $$('[data-tab]').forEach((button) => button.addEventListener('click', () => {
+      state.settingsTab = button.dataset.tab;
+      mountSettings();
+    }));
+    if (tab === 'providers') bindProvidersForm(cfg);
+    if (tab === 'mcp') bindMcpTab();
+  } catch (err) {
+    body.innerHTML = `<div class="notice red">${esc(err.message)}</div>`;
+  }
+}
+
+/* ============================== ROUTER ============================== */
+const MOUNTS = {
+  chat: mountChat,
+  overview: mountOverview,
+  channels: mountChannels,
+  instances: mountInstances,
+  sessions: mountSessions,
+  usage: mountUsage,
+  cron: mountCron,
+  agents: mountAgents,
+  skills: mountSkills,
+  tools: mountTools,
+  settings: mountSettings,
+};
+
+const PAGES = {
+  chat: pageChat,
+  overview: pageOverview,
+  channels: pageChannels,
+  instances: pageInstances,
+  sessions: pageSessions,
+  usage: pageUsage,
+  cron: pageCron,
+  agents: pageAgents,
+  skills: pageSkills,
+  tools: pageTools,
+  settings: pageSettings,
+};
+
+async function render() {
+  const page = (location.hash.replace(/^#\/?/, '') || 'chat').split('?')[0];
+  state.page = PAGES[page] ? page : 'chat';
+  stopTimers();
+  closeModal();
+  setActiveNav(state.page);
+  const view = $('#view');
+  view.innerHTML = PAGES[state.page]();
+  $('#sidebar').classList.remove('open');
+  try {
+    await MOUNTS[state.page]();
+  } catch (err) {
+    view.innerHTML = `<div class="notice red">${esc(err.message)}</div>`;
+  }
+}
+
+async function boot() {
+  $('#menu-btn')?.addEventListener('click', () => $('#sidebar').classList.toggle('open'));
+  window.addEventListener('hashchange', render);
+  $('#modal-close')?.addEventListener('click', closeModal);
+  $('#modal-run')?.addEventListener('click', runModalJob);
+  $('#modal')?.addEventListener('click', (e) => {
+    if (e.target.id === 'modal') closeModal();
+  });
+
+  showApp();
+  try {
+    await refreshOverview();
+    await render();
+  } catch (err) {
+    toast(err.message, true);
+  }
+}
+
+boot();

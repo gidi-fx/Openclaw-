@@ -1,0 +1,50 @@
+{
+  "//": "Reference config for an upstream OpenClaw Gateway. The GIDIX gateway reads /data/config.json. This file documents the same providers and the HexStrike MCP entry.",
+  "agents": {
+    "defaults": {
+      "workspace": "/data/workspace",
+      "model": "openrouter/auto"
+    }
+  },
+  "gateway": {
+    "bind": "0.0.0.0",
+    "port": 8080
+  },
+  "mcpServers": {
+    "hexstrike": {
+      "command": "python3",
+      "args": [
+        "/opt/hexstrike/hexstrike_mcp.py",
+        "--server",
+        "http://localhost:8888"
+      ],
+      "env": {},
+      "description": "HexStrike AI - 150+ authorized security tools",
+      "timeout": 300
+    }
+  },
+  "models": {
+    "providers": {
+      "openrouter": {
+        "baseUrl": "https://openrouter.ai/api/v1",
+        "model": "openrouter/auto"
+      },
+      "anthropic": {
+        "model": "claude-sonnet-4-5"
+      },
+      "openai": {
+        "model": "gpt-4o"
+      },
+      "gemini": {
+        "model": "gemini-2.0-flash"
+      },
+      "groq": {
+        "model": "llama-3.3-70b-versatile"
+      },
+      "ollama": {
+        "baseUrl": "http://127.0.0.1:11434",
+        "model": "llama3"
+      }
+    }
+  }
+}

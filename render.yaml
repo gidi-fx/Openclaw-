@@ -1,0 +1,40 @@
+# GIDIX OpenClaw - Render Blueprint
+# Deploy with "New +" > "Blueprint" and pick this repository.
+# The service boots in demo mode with no keys and no token. Add keys later in the dashboard.
+services:
+  - type: web
+    name: openclaw-gateway
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    plan: free
+    region: oregon
+    autoDeploy: true
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: OPENCLAW_DATA_DIR
+        value: /data
+      # Optional. Paste a Render Postgres internal URL to keep data after restarts.
+      # Leave it empty to use the container data folder (free tier has no disk).
+      - key: DATABASE_URL
+        sync: false
+      # Optional. The dashboard (Settings > AI Providers) is the normal way to add keys.
+      - key: DEFAULT_PROVIDER
+        value: openrouter
+      - key: ANTHROPIC_API_KEY
+        value: ""
+      - key: OPENAI_API_KEY
+        value: ""
+      - key: GEMINI_API_KEY
+        value: ""
+      - key: OPENROUTER_API_KEY
+        value: ""
+      - key: GROQ_API_KEY
+        value: ""
+    # Free tier has no persistent disk. Settings reset on each deploy or restart.
+    # To keep data without Postgres: change plan to starter, then uncomment this block:
+    # disk:
+    #   name: openclaw-data
+    #   mountPath: /data
+    #   sizeGB: 1
