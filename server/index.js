@@ -54,7 +54,7 @@ import { NATIVE_TOOLS, appendToolAudit, readToolAudit } from './tools.js';
 import { maskKey, nowIso, trimText } from './util.js';
 import { testProvider } from './providers.js';
 
-const PORT = Number(process.env.PORT || process.env.OPENCLAW_GATEWAY_PORT || 8080);
+const PORT = Number(process.env.PORT || process.env.OPENCLAW_GATEWAY_PORT || 3000);
 const HOST = '0.0.0.0';
 const VERSION = '1.0.0';
 const startedAt = Date.now();

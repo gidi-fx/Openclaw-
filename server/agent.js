@@ -29,6 +29,63 @@ async function withSessionLock(key, fn) {
   }
 }
 
+export const CORE_TOOLS = [
+  'shell',
+  'read_file',
+  'write_file',
+  'list_files',
+  'http_fetch',
+  'memory_set',
+  'memory_get',
+  'browser_open',
+  'get_system_prompt',
+  'usage_stats',
+];
+
+function getToolName(tool) {
+  return String(tool?.function?.name || tool?.name || '');
+}
+
+export function filterTools(userText, allTools = []) {
+  const t = String(userText || '').toLowerCase();
+  const needKali = /nmap|nikto|scan|pentest|gobuster|ffuf|sqlmap|whatweb|dirb|vuln|exploit|port|kali/i.test(t);
+  const needHex = /hexstrike|browser|page|click|dom/i.test(t);
+
+  const selected = [];
+  const seen = new Set();
+  const pushUnique = (list) => {
+    for (const item of list) {
+      const name = getToolName(item);
+      if (!name || seen.has(name)) continue;
+      seen.add(name);
+      selected.push(item);
+      if (selected.length >= 90) break;
+    }
+  };
+
+  pushUnique(allTools.filter((x) => CORE_TOOLS.includes(getToolName(x))));
+
+  if (needKali && selected.length < 90) {
+    const kaliTools = allTools.filter((x) => {
+      const name = getToolName(x);
+      return name.startsWith('kali_') || x?.source === 'hexstrike';
+    });
+    const tokens = t.split(/[^a-z0-9_]+/).filter((w) => w.length >= 3);
+    kaliTools.sort((a, b) => {
+      const aHit = tokens.some((w) => getToolName(a).toLowerCase().includes(w)) ? 1 : 0;
+      const bHit = tokens.some((w) => getToolName(b).toLowerCase().includes(w)) ? 1 : 0;
+      return bHit - aHit;
+    });
+    pushUnique(kaliTools);
+  }
+
+  if (needHex && selected.length < 90) {
+    pushUnique(allTools.filter((x) => getToolName(x).includes('hexstrike') || x?.source === 'hexstrike'));
+  }
+
+  return selected.slice(0, 90);
+}
+
 export async function toolsForAgent(config) {
   const tools = [];
   if (config.tools?.shell !== false) tools.push(...NATIVE_TOOLS.filter((t) => t.name !== 'browser_open' || config.tools?.browser !== false));
@@ -181,7 +238,9 @@ export async function runAgent({ text, sessionId = MAIN_SESSION, channel = 'webc
     const memory = await loadMemory();
     const skills = await listSkills();
     const system = await buildSystemPrompt(config, memory, skills);
-    const tools = await toolsForAgent(config);
+    const allTools = await toolsForAgent(config);
+    const tools = filterTools(text, allTools);
+    console.log(`[agent] filtered tools: ${tools.length}/${allTools.length} for ${target.provider}/${target.model}`);
 
     fresh.messages.push({ role: 'user', content: String(text || ''), channel, at: nowIso() });
     const history = fresh.messages.filter((m) => m.role === 'user' || m.role === 'assistant').slice(-40);

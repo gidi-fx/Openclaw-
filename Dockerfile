@@ -1,6 +1,5 @@
-# GIDIX OpenClaw - OpenClaw-style gateway for Render
-# Node 24.22.1 satisfies the current OpenClaw engine range (>=24.16.0 <25).
-FROM node:24.22.1-slim
+# GIDIX OpenClaw - OpenClaw-style gateway for Render (Docker + Kali tools + HexStrike MCP)
+FROM node:22-slim
 
 ARG INSTALL_HEXSTRIKE=1
 ARG INSTALL_BROWSER=1
@@ -12,7 +11,7 @@ ENV NODE_ENV=production \
     OPENCLAW_SKILLS_DIR=/app/skills \
     HEXSTRIKE_DIR=/opt/hexstrike \
     HEXSTRIKE_SERVER_URL=http://127.0.0.1:8888 \
-    PORT=8080 \
+    PORT=3000 \
     PIP_DISABLE_PIP_VERSION_CHECK=1
 
 # Base tools, then the Kali security tools that Debian packages.
@@ -34,13 +33,11 @@ RUN set -eux; \
 WORKDIR /app
 
 # App dependencies first, so a code change does not reinstall them.
-COPY package.json package-lock.json ./
-RUN npm ci --omit=dev --no-audit --no-fund
+COPY package*.json ./
+RUN npm install --omit=dev --no-audit --no-fund
 
 # Gateway server and dashboard.
-COPY server ./server
-COPY public ./public
-COPY custom-config ./custom-config
+COPY . .
 
 # Upstream OpenClaw skills (MIT). The agent lists these and can read them.
 RUN git clone --depth 1 --filter=blob:none --sparse --branch "${OPENCLAW_SKILLS_REF}" \
@@ -71,10 +68,10 @@ RUN chmod +x /usr/local/bin/docker-entrypoint.sh \
  && chown -R node:node /app /data
 
 VOLUME ["/data"]
-EXPOSE 8080 10000
+EXPOSE 3000
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=25s --retries=3 \
-  CMD curl -fsS http://127.0.0.1:${PORT:-8080}/health || exit 1
+  CMD curl -fsS http://127.0.0.1:${PORT:-3000}/health || exit 1
 
 ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/docker-entrypoint.sh"]
 CMD ["node", "server/index.js"]

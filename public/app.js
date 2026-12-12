@@ -1414,6 +1414,28 @@ const PAGES = {
   settings: pageSettings,
 };
 
+function ensureSidebarOverlay() {
+  let overlay = $('#sidebar-overlay');
+  if (!overlay) {
+    const sidebar = $('#sidebar');
+    overlay = document.createElement('div');
+    overlay.id = 'sidebar-overlay';
+    overlay.className = 'sidebar-overlay';
+    sidebar?.insertAdjacentElement('afterend', overlay);
+  }
+  return overlay;
+}
+
+function openSidebar() {
+  ensureSidebarOverlay().classList.add('active');
+  $('#sidebar')?.classList.add('open');
+}
+
+function closeSidebar() {
+  $('#sidebar')?.classList.remove('open');
+  $('#sidebar-overlay')?.classList.remove('active');
+}
+
 async function render() {
   const page = (location.hash.replace(/^#\/?/, '') || 'chat').split('?')[0];
   state.page = PAGES[page] ? page : 'chat';
@@ -1422,7 +1444,7 @@ async function render() {
   setActiveNav(state.page);
   const view = $('#view');
   view.innerHTML = PAGES[state.page]();
-  $('#sidebar').classList.remove('open');
+  closeSidebar();
   try {
     await MOUNTS[state.page]();
   } catch (err) {
@@ -1431,7 +1453,16 @@ async function render() {
 }
 
 async function boot() {
-  $('#menu-btn')?.addEventListener('click', () => $('#sidebar').classList.toggle('open'));
+  const overlay = ensureSidebarOverlay();
+  overlay.onclick = closeSidebar;
+  $('#menu-btn')?.addEventListener('click', () => {
+    if ($('#sidebar')?.classList.contains('open')) closeSidebar();
+    else openSidebar();
+  });
+  $$('.nav a').forEach((link) => link.addEventListener('click', closeSidebar));
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') closeSidebar();
+  });
   window.addEventListener('hashchange', render);
   $('#modal-close')?.addEventListener('click', closeModal);
   $('#modal-run')?.addEventListener('click', runModalJob);

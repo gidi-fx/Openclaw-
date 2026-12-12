@@ -146,8 +146,9 @@ async function callOpenAiCompatible({ provider, model, apiKey, baseUrl, system, 
     messages: toOpenAiMessages(system, messages),
     temperature: 0.7,
   };
-  if (tools?.length) {
-    body.tools = tools.map((tool) => ({
+  const limitedTools = Array.isArray(tools) ? tools.slice(0, 90) : [];
+  if (limitedTools.length) {
+    body.tools = limitedTools.map((tool) => ({
       type: 'function',
       function: { name: tool.name, description: tool.description, parameters: tool.parameters },
     }));

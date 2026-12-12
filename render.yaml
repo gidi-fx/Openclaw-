@@ -3,9 +3,10 @@
 # The service boots in demo mode with no keys and no token. Add keys later in the dashboard.
 services:
   - type: web
-    name: openclaw-gateway
+    name: openclaw
     runtime: docker
     dockerfilePath: ./Dockerfile
+    dockerContext: .
     plan: free
     region: oregon
     autoDeploy: true
@@ -13,6 +14,10 @@ services:
     envVars:
       - key: NODE_ENV
         value: production
+      - key: PORT
+        value: "3000"
+      - key: INSTALL_HEXSTRIKE
+        value: "1"
       - key: OPENCLAW_DATA_DIR
         value: /data
       # Optional. Paste a Render Postgres internal URL to keep data after restarts.
@@ -32,9 +37,3 @@ services:
         value: ""
       - key: GROQ_API_KEY
         value: ""
-    # Free tier has no persistent disk. Settings reset on each deploy or restart.
-    # To keep data without Postgres: change plan to starter, then uncomment this block:
-    # disk:
-    #   name: openclaw-data
-    #   mountPath: /data
-    #   sizeGB: 1
