@@ -2,8 +2,7 @@
   "//": "Reference config for an upstream OpenClaw Gateway. The GIDIX gateway reads /data/config.json. This file documents the same providers and the HexStrike MCP entry.",
   "agents": {
     "defaults": {
-      "workspace": "/data/workspace",
-      "model": "openrouter/auto"
+      "workspace": "/data/workspace"
     }
   },
   "gateway": {
@@ -23,28 +22,5 @@
       "timeout": 300
     }
   },
-  "models": {
-    "providers": {
-      "openrouter": {
-        "baseUrl": "https://openrouter.ai/api/v1",
-        "model": "openrouter/auto"
-      },
-      "anthropic": {
-        "model": "claude-sonnet-4-5"
-      },
-      "openai": {
-        "model": "gpt-4o"
-      },
-      "gemini": {
-        "model": "gemini-2.0-flash"
-      },
-      "groq": {
-        "model": "llama-3.3-70b-versatile"
-      },
-      "ollama": {
-        "baseUrl": "http://127.0.0.1:11434",
-        "model": "llama3"
-      }
-    }
-  }
+  "//models": "No model name is built in. Add provider + model pairs in Settings > AI Providers."
 }

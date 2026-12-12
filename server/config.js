@@ -1,3 +1,4 @@
+import { defaultEntry, listModelEntries, publicModelEntry } from './models.js';
 import { loadAgents, loadDoc, saveBotTokens, saveDoc } from './store.js';
 import { maskKey } from './util.js';
 
@@ -14,45 +15,40 @@ function envName(provider) {
 
 export const PROVIDER_IDS = ['openrouter', 'anthropic', 'openai', 'gemini', 'groq', 'ollama'];
 
+// No model names here on purpose. The user adds provider + model pairs in the UI.
 export const PROVIDER_META = {
   openrouter: {
     label: 'OpenRouter',
-    defaultModel: 'openrouter/auto',
     keyEnv: 'OPENROUTER_API_KEY',
-    hint: 'One key for all models. Recommended.',
+    hint: 'One key for many models.',
     url: 'https://openrouter.ai/keys',
   },
   anthropic: {
     label: 'Anthropic',
-    defaultModel: 'claude-sonnet-4-5',
     keyEnv: 'ANTHROPIC_API_KEY',
     hint: 'Claude models.',
     url: 'https://console.anthropic.com/settings/keys',
   },
   openai: {
     label: 'OpenAI',
-    defaultModel: 'gpt-4o',
     keyEnv: 'OPENAI_API_KEY',
     hint: 'GPT models.',
     url: 'https://platform.openai.com/api-keys',
   },
   gemini: {
     label: 'Google Gemini',
-    defaultModel: 'gemini-2.0-flash',
     keyEnv: 'GEMINI_API_KEY',
     hint: 'Free tier available.',
     url: 'https://aistudio.google.com/apikey',
   },
   groq: {
     label: 'Groq',
-    defaultModel: 'llama-3.3-70b-versatile',
     keyEnv: 'GROQ_API_KEY',
     hint: 'Very fast open models.',
     url: 'https://console.groq.com/keys',
   },
   ollama: {
     label: 'Ollama',
-    defaultModel: 'llama3',
     keyEnv: 'OLLAMA_BASE_URL',
     hint: 'Local server. On Render set a public Ollama URL.',
     url: 'https://ollama.com',
@@ -63,7 +59,6 @@ const OLLAMA_DEFAULT_URL = 'http://127.0.0.1:11434';
 
 function emptyConfig() {
   return {
-    defaultProvider: process.env.DEFAULT_PROVIDER || 'openrouter',
     providers: {},
     channels: {
       webchat: { enabled: true },
@@ -113,32 +108,35 @@ export async function saveConfig(config) {
 }
 
 /**
- * Merge saved config with environment variables.
- * Saved values win only when present. Returns every provider, keys may be empty.
+ * Saved provider + model pairs, plus a key per provider.
+ * The model always comes from the user's saved list.
  */
 export async function getAiConfig() {
   const config = await loadConfig();
+  const entries = await listModelEntries();
+  const def = defaultEntry(entries);
   const providers = {};
   for (const id of PROVIDER_IDS) {
     const saved = config.providers?.[id] || {};
     const envKey = process.env[envName(id)] || '';
-    const apiKey = saved.apiKey || (id === 'ollama' ? '' : envKey);
+    const entry = entries.find((item) => item.provider === id) || null;
+    const apiKey = entry?.apiKey || saved.apiKey || (id === 'ollama' ? '' : envKey);
     const savedBaseUrl = saved.baseUrl || (id === 'ollama' ? process.env.OLLAMA_BASE_URL || '' : '');
     const baseUrl = savedBaseUrl || (id === 'ollama' ? OLLAMA_DEFAULT_URL : '');
     providers[id] = {
       apiKey,
       baseUrl,
-      model: saved.model || PROVIDER_META[id].defaultModel,
+      model: entry?.model || '',
       configured: id === 'ollama' ? Boolean(savedBaseUrl) : Boolean(apiKey),
       source: saved.apiKey ? 'config' : envKey ? 'env' : savedBaseUrl ? 'config' : 'none',
     };
   }
-  const defaultProvider = config.defaultProvider && PROVIDER_IDS.includes(config.defaultProvider)
-    ? config.defaultProvider
-    : 'openrouter';
   return {
     providers,
-    defaultProvider,
+    entries,
+    defaultEntry: def,
+    defaultProvider: def?.provider || null,
+    defaultModel: def?.model || null,
     demoMode: !PROVIDER_IDS.some((id) => providers[id].configured),
   };
 }
@@ -148,6 +146,9 @@ export async function providerStatus() {
   return {
     demoMode: ai.demoMode,
     defaultProvider: ai.defaultProvider,
+    defaultModel: ai.defaultModel,
+    hasModel: Boolean(ai.defaultEntry),
+    models: ai.entries.map(publicModelEntry),
     providers: PROVIDER_IDS.map((id) => ({
       id,
       label: PROVIDER_META[id].label,
@@ -157,7 +158,6 @@ export async function providerStatus() {
       source: ai.providers[id].source,
       keyMasked: maskKey(ai.providers[id].apiKey),
       model: ai.providers[id].model,
-      defaultModel: PROVIDER_META[id].defaultModel,
       baseUrl: ai.providers[id].baseUrl,
     })),
   };
@@ -165,23 +165,25 @@ export async function providerStatus() {
 
 export function publicConfig(config) {
   return {
-    defaultProvider: config.defaultProvider,
     agentName: config.agentName,
     channels: config.channels,
     tools: config.tools,
     providers: Object.fromEntries(PROVIDER_IDS.map((id) => {
       const p = config.providers?.[id] || {};
-      return [id, { apiKeyMasked: maskKey(p.apiKey || process.env[envName(id)] || ''), model: p.model || PROVIDER_META[id].defaultModel, baseUrl: p.baseUrl || '' }];
+      return [id, {
+        apiKeyMasked: maskKey(p.apiKey || process.env[envName(id)] || ''),
+        model: p.model || '',
+        baseUrl: p.baseUrl || '',
+      }];
     })),
   };
 }
 
 export async function agentsWithModels() {
-  const config = await loadConfig();
   const data = await loadAgents();
   const ai = await getAiConfig();
   return data.agents.map((agent) => ({
     ...agent,
-    effectiveModel: agent.model || `${ai.defaultProvider}/${ai.providers[ai.defaultProvider].model}`,
+    effectiveModel: agent.model || (ai.defaultModel ? `${ai.defaultProvider}/${ai.defaultModel}` : ''),
   }));
 }

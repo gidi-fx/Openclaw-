@@ -220,10 +220,10 @@ async function loadChat() {
     const modelSelect = $('#model-select');
     if (modelSelect) {
       const configured = models.models.filter((m) => m.configured);
-      const current = session.model || `${models.defaultProvider}/${models.models.find((m) => m.provider === models.defaultProvider)?.model || ''}`;
+      const current = session.model || (models.defaultModel ? `${models.defaultProvider}/${models.defaultModel}` : '');
       modelSelect.innerHTML = configured.length
-        ? configured.map((m) => `<option value="${esc(m.value)}" ${m.value === current ? 'selected' : ''}>${esc(m.label)} · ${esc(m.model)}</option>`).join('')
-        : '<option value="">No provider — demo mode</option>';
+        ? configured.map((m) => `<option value="${esc(m.value)}" ${m.value === current ? 'selected' : ''}>${esc(m.displayName || `${m.label} · ${m.model}`)}${m.isDefault ? ' (default)' : ''}</option>`).join('')
+        : '<option value="">No AI model configured</option>';
     }
   } catch (err) {
     const log = $('#chat-log');
@@ -233,7 +233,7 @@ async function loadChat() {
 
 async function sendChat(text) {
   if (!text.trim() || state.sending) return;
-  const disabled = state.overview?.demoMode;
+  const disabled = false;
   state.sending = true;
   state.messages.push({ role: 'user', content: text });
   renderChatLog();
@@ -344,7 +344,7 @@ async function mountOverview() {
     const byDay = Object.entries((await api('/api/usage')).byDay || {}).slice(-7);
     const maxDay = Math.max(1, ...byDay.map(([, d]) => d.tokensIn + d.tokensOut));
     body.innerHTML = `
-      ${o.demoMode ? `<div class="notice" style="margin-bottom:14px">Demo mode. The dashboard, channels and tools run now. Add any AI key to give the claw a brain.</div>` : ''}
+      ${o.hasModel === false ? `<div class="notice" style="margin-bottom:14px">No AI model configured. The dashboard, channels and tools run now. Add a provider and a model in <a href="#/settings">Settings &gt; AI Providers</a>.</div>` : ''}
       <div class="grid two">
         <div class="card">
           <h2>Gateway Access</h2>
@@ -382,7 +382,7 @@ async function mountOverview() {
           <h2>Providers</h2>
           <div class="status-list">
             ${providers.providers.map((p) => `<div class="row between">
-              <div><b>${esc(p.label)}</b><div class="muted small">${esc(p.model)}${p.source === 'env' ? ' · env key' : ''}</div></div>
+              <div><b>${esc(p.label)}</b><div class="muted small">${esc(p.model || 'no model added')}${p.source === 'env' ? ' · env key' : ''}</div></div>
               ${p.configured ? '<span class="badge green">ready</span>' : '<span class="badge">no key</span>'}
             </div>`).join('')}
           </div>
@@ -1019,40 +1019,72 @@ async function mountTools() {
 const pageSettings = () => `<div id="settings-body"><div class="empty">Loading settings…</div></div>`;
 
 function providersPanel(cfg) {
-  return `<form id="settings-form" class="stack">
+  const entries = cfg.models || [];
+  const meta = cfg.meta || {};
+  const providerOptions = Object.entries(meta)
+    .map(([id, item]) => `<option value="${esc(id)}">${esc(item.label)}</option>`).join('');
+  const defaultId = entries.find((entry) => entry.isDefault)?.id || entries[0]?.id || '';
+  return `<div class="stack">
+    ${entries.length ? '' : '<div class="notice" id="no-model-banner"><b>No AI model configured - Add one in Settings &gt; AI Providers</b></div>'}
     <div class="card">
       <div class="row between" style="margin-bottom:4px">
-        <h2 style="margin:0">AI Providers</h2>
-        <span class="badge ${cfg.demoMode ? 'yellow' : 'green'}">${cfg.demoMode ? 'Demo Mode — no key' : `Active Provider: ${esc(cfg.defaultProvider)}`}</span>
+        <h2 style="margin:0">Add AI Provider</h2>
+        <span class="badge ${entries.length ? 'green' : 'yellow'}">${entries.length} saved</span>
       </div>
-      <p class="muted small" style="margin:0 0 14px">All fields are optional. OpenRouter is the best start: one key opens many models. Keys are saved in the data folder and never shown again.</p>
-      ${cfg.providers.map((p) => `<div class="card" style="background:var(--bg-soft);margin-bottom:10px">
-        <div class="row between" style="margin-bottom:10px">
-          <div><b>${esc(p.label)}</b> <span class="muted small">${esc(p.hint)}</span></div>
-          <div class="row" style="gap:8px">${p.configured ? '<span class="badge green">saved</span>' : '<span class="badge">no key</span>'}<a class="small" href="${esc(p.url)}" target="_blank" rel="noreferrer">get key</a></div>
+      <p class="muted small" style="margin:0 0 14px">No model name is built in. Pick a provider, type the exact model id, then test it before you save. Keys stay in the backend and are never shown again.</p>
+      <form id="provider-add-form" class="stack">
+        <div class="inline-fields">
+          <div class="field"><label>Provider</label><select name="provider" required>${providerOptions}</select></div>
+          <div class="field"><label>Model name (required)</label><input name="model" placeholder="e.g. openai/gpt-oss-20b" required /></div>
         </div>
-        ${p.id === 'ollama'
-          ? `<div class="inline-fields"><div class="field"><label>Ollama base URL</label><input data-base="${p.id}" value="${esc(p.baseUrl)}" placeholder="http://127.0.0.1:11434" /></div><div class="field"><label>Model</label><input data-model="${p.id}" value="${esc(p.model)}" /></div></div>`
-          : `<div class="inline-fields"><div class="field"><label>API key</label><input type="password" autocomplete="off" data-key="${p.id}" placeholder="${esc(p.keyMasked || (p.source === 'env' ? 'Using environment key' : 'Paste key'))}" /></div><div class="field"><label>Default model</label><input data-model="${p.id}" value="${esc(p.model)}" /></div></div>`}
-        <div class="row"><button type="button" class="btn small" data-test="${p.id}">Test</button><span class="muted small" data-test-result="${p.id}">${p.configured ? 'Ready to test' : 'Add a key first'}</span></div>
-      </div>`).join('')}
-      <div class="inline-fields">
-        <div class="field"><label>Default provider</label><select data-default-provider>${cfg.providers.map((p) => `<option value="${p.id}" ${p.id === cfg.defaultProvider ? 'selected' : ''}>${esc(p.label)}${p.configured ? '' : ' (no key)'}</option>`).join('')}</select></div>
-        <div class="field"><label>Assistant name</label><input data-agent-name value="${esc(cfg.config.agentName || 'OpenClaw')}" /></div>
-      </div>
-      <div class="row">
-        <button class="btn primary" type="submit">Save providers</button>
-        <span class="muted small">Switching provider applies to new chats. Use <code>/model …</code> in chat for one session.</span>
-      </div>
+        <div class="inline-fields">
+          <div class="field"><label>API key (optional)</label><input name="apiKey" type="password" autocomplete="off" placeholder="Uses a saved key or env var when empty" /></div>
+          <div class="field"><label>Display name (optional)</label><input name="displayName" placeholder="Fast Groq model" /></div>
+        </div>
+        <div class="field" data-ollama-only style="display:none"><label>Ollama base URL</label><input name="baseUrl" placeholder="http://127.0.0.1:11434" /></div>
+        <div class="row">
+          <button type="button" class="btn" id="provider-test">Test Key &amp; Model</button>
+          <button type="submit" class="btn primary">Save</button>
+          <span class="muted small" id="provider-test-result">Test is optional but recommended</span>
+        </div>
+      </form>
     </div>
 
     <div class="card">
-      <h2>Tools</h2>
-      <label class="row" style="margin-bottom:10px"><input type="checkbox" data-tool="shell" ${cfg.config.tools.shell !== false ? 'checked' : ''} style="width:auto" /> Shell and file tools</label>
-      <label class="row" style="margin-bottom:10px"><input type="checkbox" data-tool="browser" ${cfg.config.tools.browser !== false ? 'checked' : ''} style="width:auto" /> Browser (Playwright Chromium)</label>
-      <label class="row"><input type="checkbox" data-tool="hexstrike" ${cfg.config.tools.hexstrike !== false ? 'checked' : ''} style="width:auto" /> HexStrike security tools (use only on systems you own)</label>
+      <div class="row between"><h2 style="margin:0">Saved Providers</h2><span class="muted small">${entries.length} model${entries.length === 1 ? '' : 's'}</span></div>
+      ${entries.length ? `<div style="overflow:auto;margin-top:10px"><table>
+        <thead><tr><th>Provider</th><th>Model</th><th>Status</th><th>Default?</th><th>Actions</th></tr></thead>
+        <tbody>${entries.map((m) => `<tr>
+          <td>${esc(meta[m.provider]?.label || m.provider)}</td>
+          <td class="mono small">${esc(m.model)}${m.displayName ? `<div class="muted small">${esc(m.displayName)}</div>` : ''}</td>
+          <td>${m.hasKey ? '<span class="badge green">key ready</span>' : '<span class="badge">no key</span>'}</td>
+          <td>${m.isDefault ? '<span class="badge green">default</span>' : '<span class="muted small">—</span>'}</td>
+          <td><div class="row" style="gap:6px">
+            ${m.isDefault ? '' : `<button class="btn small" data-make-default="${esc(m.id)}">Set Default</button>`}
+            <button class="btn small danger" data-delete-provider="${esc(m.id)}">Delete</button>
+          </div></td>
+        </tr>`).join('')}</tbody>
+      </table></div>` : '<p class="muted small" style="margin-top:10px">No providers saved yet. Add one above.</p>'}
     </div>
-  </form>`;
+
+    <div class="card">
+      <h2>Default Model</h2>
+      ${entries.length ? `<div class="inline-fields">
+        <div class="field"><label>Chat uses this model</label><select id="default-model-select">${entries.map((m) => `<option value="${esc(m.id)}" ${m.id === defaultId ? 'selected' : ''}>${esc(meta[m.provider]?.label || m.provider)} · ${esc(m.model)}</option>`).join('')}</select></div>
+      </div>
+      <div class="row"><button class="btn primary" type="button" id="save-default-model">Save default</button><span class="muted small">${cfg.defaultModel ? `Now: ${esc(cfg.defaultProvider)}/${esc(cfg.defaultModel)}` : 'No default yet.'}</span></div>`
+        : '<div class="notice">No AI model configured - Add one in Settings &gt; AI Providers</div>'}
+    </div>
+
+    <div class="card">
+      <h2>Assistant &amp; tools</h2>
+      <div class="field"><label>Assistant name</label><input data-agent-name value="${esc(cfg.config.agentName || 'OpenClaw')}" /></div>
+      <label class="row" style="margin:10px 0"><input type="checkbox" data-tool="shell" ${cfg.config.tools.shell !== false ? 'checked' : ''} style="width:auto" /> Shell and file tools</label>
+      <label class="row" style="margin-bottom:10px"><input type="checkbox" data-tool="browser" ${cfg.config.tools.browser !== false ? 'checked' : ''} style="width:auto" /> Browser (Playwright Chromium)</label>
+      <label class="row" style="margin-bottom:10px"><input type="checkbox" data-tool="hexstrike" ${cfg.config.tools.hexstrike !== false ? 'checked' : ''} style="width:auto" /> HexStrike security tools (use only on systems you own)</label>
+      <button class="btn primary" type="button" id="save-tools">Save</button>
+    </div>
+  </div>`;
 }
 
 const SETTINGS_TABS = [
@@ -1202,47 +1234,113 @@ function bindMcpTab() {
 }
 
 function bindProvidersForm(cfg) {
-  const form = $('#settings-form');
-  $$('[data-test]').forEach((button) => button.addEventListener('click', async () => {
-    const id = button.dataset.test;
-    const target = $(`[data-test-result="${id}"]`);
-    const key = $(`[data-key="${id}"]`)?.value || '';
+  const form = $('#provider-add-form');
+  const result = $('#provider-test-result');
+  const payload = () => {
+    const data = new FormData(form);
+    return {
+      provider: String(data.get('provider') || ''),
+      model: String(data.get('model') || '').trim(),
+      apiKey: String(data.get('apiKey') || ''),
+      displayName: String(data.get('displayName') || ''),
+      baseUrl: String(data.get('baseUrl') || ''),
+    };
+  };
+  const setResult = (html) => { if (result) result.innerHTML = html; };
+  const providerSelect = form?.querySelector('[name="provider"]');
+  const toggleOllama = () => {
+    const box = $('[data-ollama-only]');
+    if (box) box.style.display = providerSelect?.value === 'ollama' ? '' : 'none';
+  };
+  providerSelect?.addEventListener('change', toggleOllama);
+  toggleOllama();
+
+  $('#provider-test')?.addEventListener('click', async (event) => {
+    const button = event.currentTarget;
+    const body = payload();
+    if (!body.model) {
+      setResult('<span style="color:var(--red)">Type a model name first.</span>');
+      return;
+    }
     button.disabled = true;
-    target.textContent = 'Testing…';
+    setResult('Testing key and model…');
     try {
-      const res = await api('/api/config/test', { method: 'POST', body: { provider: id, apiKey: key || undefined } });
-      target.innerHTML = `<span style="color:var(--green)">✓ ${esc(res.message)}</span>`;
+      const res = await api('/api/test-provider', { method: 'POST', body });
+      setResult(`<span style="color:var(--green)">✓ ${esc(res.message)}${res.checkWarning ? ` · ${esc(res.checkWarning)}` : ''}</span>`);
     } catch (err) {
-      target.innerHTML = `<span style="color:var(--red)">✗ ${esc(err.message)}</span>`;
+      setResult(`<span style="color:var(--red)">✗ ${esc(err.message)}</span>`);
     } finally {
+      button.disabled = false;
+    }
+  });
+
+  form?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const body = payload();
+    if (!body.model) {
+      setResult('<span style="color:var(--red)">Model name is required.</span>');
+      return;
+    }
+    const button = form.querySelector('button[type="submit"]');
+    button.disabled = true;
+    setResult('Saving…');
+    try {
+      const res = await api('/api/providers', { method: 'POST', body });
+      toast(res.warning ? `Saved. ${res.warning}` : `Saved ${res.entry.provider} · ${res.entry.model}`);
+      await refreshOverview();
+      await mountSettings();
+    } catch (err) {
+      setResult(`<span style="color:var(--red)">✗ ${esc(err.message)}</span>`);
+      button.disabled = false;
+    }
+  });
+
+  $$('[data-make-default]').forEach((button) => button.addEventListener('click', async () => {
+    button.disabled = true;
+    try {
+      await api('/api/providers/default', { method: 'PUT', body: { id: button.dataset.makeDefault } });
+      toast('Default model changed.');
+      await refreshOverview();
+      await mountSettings();
+    } catch (err) {
+      toast(err.message, true);
       button.disabled = false;
     }
   }));
 
-  form.addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const providers = {};
-    for (const p of cfg.providers) {
-      providers[p.id] = {
-        apiKey: $(`[data-key="${p.id}"]`)?.value || '',
-        model: $(`[data-model="${p.id}"]`)?.value || '',
-        baseUrl: $(`[data-base="${p.id}"]`)?.value || '',
-      };
+  $$('[data-delete-provider]').forEach((button) => button.addEventListener('click', async () => {
+    if (!confirm('Delete this saved model?')) return;
+    button.disabled = true;
+    try {
+      await api(`/api/providers/${encodeURIComponent(button.dataset.deleteProvider)}`, { method: 'DELETE' });
+      toast('Saved model deleted.');
+      await refreshOverview();
+      await mountSettings();
+    } catch (err) {
+      toast(err.message, true);
+      button.disabled = false;
     }
+  }));
+
+  $('#save-default-model')?.addEventListener('click', async () => {
+    const id = $('#default-model-select')?.value;
+    if (!id) return;
+    try {
+      await api('/api/providers/default', { method: 'PUT', body: { id } });
+      toast('Default model changed.');
+      await refreshOverview();
+      await mountSettings();
+    } catch (err) {
+      toast(err.message, true);
+    }
+  });
+
+  $('#save-tools')?.addEventListener('click', async () => {
     const tools = {};
     $$('[data-tool]').forEach((input) => { tools[input.dataset.tool] = input.checked; });
     try {
-      const res = await api('/api/config', {
-        method: 'PUT',
-        body: {
-          providers,
-          tools,
-          defaultProvider: $('[data-default-provider]').value,
-          agentName: $('[data-agent-name]').value,
-        },
-      });
-      toast(res.demoMode ? 'Saved. Still in demo mode: add at least one key.' : `Saved. Active provider: ${res.defaultProvider}`);
-      await refreshOverview();
+      await api('/api/config', { method: 'PUT', body: { tools, agentName: $('[data-agent-name]')?.value || '' } });
+      toast('Saved.');
       await mountSettings();
     } catch (err) {
       toast(err.message, true);

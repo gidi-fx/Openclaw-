@@ -78,7 +78,6 @@ const PRICES = {
   'gpt-4o-mini': [0.15, 0.6],
   'gemini-2.5-flash': [0.3, 2.5],
   'gemini-2.0-flash': [0.1, 0.4],
-  'llama-3.3-70b-versatile': [0.59, 0.79],
 };
 
 export function estimateCost(model, tokensIn, tokensOut) {

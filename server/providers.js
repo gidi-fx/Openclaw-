@@ -1,4 +1,4 @@
-import { PROVIDER_IDS, PROVIDER_META, getAiConfig } from './config.js';
+import { PROVIDER_IDS, getAiConfig } from './config.js';
 import { fetchJson } from './util.js';
 
 function openAiBase(provider, baseUrl) {
@@ -16,44 +16,38 @@ function openAiBase(provider, baseUrl) {
   }
 }
 
-export function splitModelSpec(spec, defaultProvider, ai) {
+/** Parse a session model spec such as "groq/openai/gpt-oss-20b". No model name is assumed. */
+export function splitModelSpec(spec, ai) {
   const raw = String(spec || '').trim();
   if (!raw) return null;
   const lowered = raw.toLowerCase();
-  if (lowered === 'default' || lowered === 'auto' && defaultProvider) {
-    return { provider: defaultProvider, model: ai.providers[defaultProvider].model };
+  if (lowered === 'default' || lowered === 'auto') {
+    return ai.defaultEntry ? { provider: ai.defaultEntry.provider, model: ai.defaultEntry.model } : null;
   }
-  if (lowered === 'auto') return { provider: 'openrouter', model: 'openrouter/auto' };
 
   const slash = raw.indexOf('/');
   if (slash > 0) {
     const prefix = raw.slice(0, slash).toLowerCase();
-    if (PROVIDER_IDS.includes(prefix)) {
-      return { provider: prefix, model: raw.slice(slash + 1) || PROVIDER_META[prefix].defaultModel };
-    }
+    const model = raw.slice(slash + 1);
+    if (PROVIDER_IDS.includes(prefix) && model) return { provider: prefix, model };
   }
+  const saved = (ai.entries || []).find((entry) => entry.model === raw);
+  if (saved) return { provider: saved.provider, model: saved.model };
   if (/^claude/i.test(raw)) return { provider: 'anthropic', model: raw };
   if (/^(gpt|o1|o3|o4|chatgpt)/i.test(raw)) return { provider: 'openai', model: raw };
   if (/^gemini/i.test(raw)) return { provider: 'gemini', model: raw };
-  if (/^(llama|mixtral|qwen|deepseek|gemma)/i.test(raw)) {
-    const provider = ai.providers.groq.configured ? 'groq' : 'openrouter';
-    return { provider, model: raw };
-  }
-  return { provider: defaultProvider, model: raw };
+  if (ai.defaultProvider) return { provider: ai.defaultProvider, model: raw };
+  return null;
 }
 
 export async function resolveTarget(preferredProvider) {
   const ai = await getAiConfig();
-  // Priority: OpenRouter (one key, many models), then Groq (fast and free), then the rest.
-  const order = ['openrouter', 'groq', 'anthropic', 'openai', 'gemini', 'ollama'].sort((a, b) => {
-    if (a === ai.defaultProvider) return -1;
-    if (b === ai.defaultProvider) return 1;
-    return 0;
-  });
-  const provider = order.find((id) => ai.providers[id].configured);
-  if (!provider) return { ai, provider: null, model: null };
-  const chosen = preferredProvider && ai.providers[preferredProvider]?.configured ? preferredProvider : provider;
-  return { ai, provider: chosen, model: ai.providers[chosen].model };
+  if (!ai.defaultEntry) return { ai, provider: null, model: null };
+  const saved = preferredProvider
+    ? ai.entries.find((entry) => entry.provider === preferredProvider)
+    : null;
+  const entry = saved || ai.defaultEntry;
+  return { ai, provider: entry.provider, model: entry.model, apiKey: entry.apiKey };
 }
 
 function toOpenAiMessages(system, messages) {
@@ -267,31 +261,39 @@ export async function callProvider({ provider, model, apiKey, baseUrl, system, m
   return callOpenAiCompatible({ provider, model, apiKey, baseUrl, system, messages, tools });
 }
 
-export async function testProvider(providerId, keyOverride) {
-  const ai = await getAiConfig();
-  const provider = PROVIDER_IDS.includes(providerId) ? providerId : ai.defaultProvider;
-  const apiKey = keyOverride || ai.providers[provider].apiKey;
+/** Send one tiny message with the exact provider, key and model the user typed. */
+export async function testProvider({ provider, model, apiKey, baseUrl }) {
+  if (!PROVIDER_IDS.includes(provider)) {
+    const err = new Error(`Unknown provider "${provider}".`);
+    err.status = 400;
+    throw err;
+  }
+  const name = String(model || '').trim();
+  if (!name) {
+    const err = new Error('Model name is required.');
+    err.status = 400;
+    throw err;
+  }
   if (provider !== 'ollama' && !apiKey) {
-    return { ok: false, provider, message: 'No key saved for this provider.' };
+    const err = new Error(`No API key for ${provider}. Add a key or set its environment variable.`);
+    err.status = 400;
+    throw err;
   }
-  const model = ai.providers[provider].model;
-  try {
-    const result = await callProvider({
-      provider,
-      model,
-      apiKey,
-      baseUrl: ai.providers[provider].baseUrl,
-      system: 'Reply with one word: ok',
-      messages: [{ role: 'user', content: 'ping' }],
-      tools: [],
-    });
-    return {
-      ok: true,
-      provider,
-      model,
-      message: result.text?.trim() ? `Provider answered: ${result.text.trim().slice(0, 80)}` : 'Provider answered.',
-    };
-  } catch (err) {
-    return { ok: false, provider, model, message: err.message.slice(0, 400) };
-  }
+  const result = await callProvider({
+    provider,
+    model: name,
+    apiKey,
+    baseUrl,
+    system: 'Reply with one word: ok',
+    messages: [{ role: 'user', content: 'ping' }],
+    tools: [],
+  });
+  return {
+    ok: true,
+    provider,
+    model: name,
+    message: result.text?.trim()
+      ? `Model answered: ${result.text.trim().slice(0, 80)}`
+      : 'Model answered.',
+  };
 }

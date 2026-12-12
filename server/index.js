@@ -34,6 +34,13 @@ import {
   shutdownMcp,
 } from './mcp.js';
 import {
+  addModelEntry,
+  checkModelExists,
+  deleteModelEntry,
+  publicModelEntry,
+  setDefaultModelEntry,
+} from './models.js';
+import {
   MAIN_SESSION,
   createSession,
   deleteSession,
@@ -84,9 +91,10 @@ app.get(['/health', '/healthz', '/ready', '/readyz'], wrap(async (req, res) => {
   res.status(200).json({
     status: ai.demoMode ? 'demo' : 'ok',
     mode: ai.demoMode ? 'demo' : 'live',
-    message: ai.demoMode ? 'Add AI key' : 'OpenClaw gateway is ready',
+    message: ai.demoMode ? 'Add an AI model in Settings' : 'OpenClaw gateway is ready',
     demoMode: ai.demoMode,
-    provider: ai.demoMode ? null : ai.defaultProvider,
+          provider: ai.defaultProvider,
+    model: ai.defaultModel,
     uptime: uptimeSeconds(),
     version: VERSION,
     timestamp: nowIso(),
@@ -100,6 +108,8 @@ app.get('/api/session', wrap(async (req, res) => {
     authenticated: true,
     demoMode: ai.demoMode,
     defaultProvider: ai.defaultProvider,
+    defaultModel: ai.defaultModel,
+    hasModel: Boolean(ai.defaultEntry),
     version: VERSION,
     db: dbStatus(),
   });
@@ -243,13 +253,9 @@ app.put('/api/config', wrap(async (req, res) => {
         current.apiKey = incoming.apiKey.trim();
       }
       if (incoming.apiKey === '__clear__') current.apiKey = '';
-      if (typeof incoming.model === 'string' && incoming.model.trim()) current.model = incoming.model.trim();
       if (typeof incoming.baseUrl === 'string') current.baseUrl = incoming.baseUrl.trim();
       config.providers[id] = current;
     }
-  }
-  if (typeof body.defaultProvider === 'string' && PROVIDER_IDS.includes(body.defaultProvider)) {
-    config.defaultProvider = body.defaultProvider;
   }
   if (typeof body.agentName === 'string' && body.agentName.trim()) config.agentName = body.agentName.trim().slice(0, 40);
   if (body.tools && typeof body.tools === 'object') {
@@ -261,20 +267,135 @@ app.put('/api/config', wrap(async (req, res) => {
 }));
 
 app.post('/api/config/test', wrap(async (req, res) => {
-  const result = await testProvider(req.body?.provider, req.body?.apiKey);
-  res.status(result.ok ? 200 : 400).json(result);
+  const result = await testSavedOrTypedProvider(req.body || {});
+  res.json(result);
 }));
 
 app.get('/api/models', wrap(async (req, res) => {
   const ai = await getAiConfig();
-  const models = PROVIDER_IDS.map((id) => ({
-    provider: id,
-    label: PROVIDER_META[id].label,
-    model: ai.providers[id].model,
-    configured: ai.providers[id].configured,
-    value: `${id}/${ai.providers[id].model}`,
-  }));
-  res.json({ models, defaultProvider: ai.defaultProvider, demoMode: ai.demoMode });
+  res.json({
+    models: ai.entries.map((entry) => ({
+      id: entry.id,
+      provider: entry.provider,
+      label: PROVIDER_META[entry.provider].label,
+      model: entry.model,
+      displayName: entry.displayName || '',
+      configured: ai.providers[entry.provider]?.configured || false,
+      isDefault: entry.isDefault,
+      value: `${entry.provider}/${entry.model}`,
+    })),
+    defaultProvider: ai.defaultProvider,
+    defaultModel: ai.defaultModel,
+    hasModel: Boolean(ai.defaultEntry),
+    demoMode: ai.demoMode,
+  });
+}));
+
+// ---------- saved AI models (user adds provider + model) ----------
+app.get('/api/providers', wrap(async (req, res) => {
+  res.json(await providerStatus());
+}));
+
+async function providerInput(body) {
+  const provider = String(body.provider || '').trim().toLowerCase();
+  const model = String(body.model || '').trim();
+  if (!PROVIDER_IDS.includes(provider)) {
+    const err = new Error('Choose a provider: ' + PROVIDER_IDS.join(', ') + '.');
+    err.status = 400;
+    throw err;
+  }
+  if (!model) {
+    const err = new Error('Model name is required. Type the exact model id from the provider.');
+    err.status = 400;
+    throw err;
+  }
+  if (model.length > 200 || !/^[\w.\-:/@+]+$/.test(model)) {
+    const err = new Error('That model name has characters that are not allowed.');
+    err.status = 400;
+    throw err;
+  }
+  const ai = await getAiConfig();
+  const apiKey = String(body.apiKey || '').trim() || ai.providers[provider].apiKey;
+  const baseUrl = provider === 'ollama'
+    ? String(body.baseUrl || '').trim() || ai.providers[provider].baseUrl
+    : '';
+  if (provider !== 'ollama' && !apiKey) {
+    const err = new Error(`Add an API key for ${PROVIDER_META[provider].label}, or set ${PROVIDER_META[provider].keyEnv}.`);
+    err.status = 400;
+    throw err;
+  }
+  return { provider, model, apiKey, baseUrl, ai };
+}
+
+function modelError(provider, model, check) {
+  const err = new Error(
+    check?.error
+      || (check?.suggestions?.length
+        ? `Model "${model}" is not in the ${provider} model list. Try: ${check.suggestions.join(', ')}`
+        : `Model "${model}" is not in the ${provider} model list.`),
+  );
+  err.status = 400;
+  return err;
+}
+
+// Test the exact key + model the user typed, without saving.
+app.post('/api/test-provider', wrap(async (req, res) => {
+  const { provider, model, apiKey, baseUrl } = await providerInput(req.body || {});
+  const check = await checkModelExists({ provider, model, apiKey, baseUrl });
+  if (!check.ok) throw modelError(provider, model, check);
+  const result = await testProvider({ provider, model, apiKey, baseUrl });
+  res.json({ ...result, checked: check.checked, checkWarning: check.warning || '' });
+}));
+
+// Same test for the old Settings form (saved key, model from the request).
+async function testSavedOrTypedProvider(body) {
+  const { provider, model, apiKey, baseUrl } = await providerInput(body);
+  const check = await checkModelExists({ provider, model, apiKey, baseUrl });
+  if (!check.ok) throw modelError(provider, model, check);
+  return testProvider({ provider, model, apiKey, baseUrl });
+}
+
+app.post('/api/providers', wrap(async (req, res) => {
+  const { provider, model, apiKey, baseUrl } = await providerInput(req.body || {});
+  const check = await checkModelExists({ provider, model, apiKey, baseUrl });
+  if (!check.ok) throw modelError(provider, model, check);
+  if (provider === 'ollama' && baseUrl) {
+    const config = await loadConfig();
+    config.providers = config.providers || {};
+    config.providers.ollama = { ...(config.providers.ollama || {}), baseUrl };
+    await saveConfig(config);
+  }
+  const entry = await addModelEntry({
+    provider,
+    model,
+    apiKey,
+    displayName: req.body?.displayName || '',
+  });
+  res.status(201).json({
+    ok: true,
+    entry: publicModelEntry(entry),
+    warning: check.warning || '',
+    ...(await providerStatus()),
+  });
+}));
+
+app.delete('/api/providers/:id', wrap(async (req, res) => {
+  const removed = await deleteModelEntry(req.params.id);
+  if (!removed) {
+    res.status(404).json({ error: 'That saved model was not found.' });
+    return;
+  }
+  res.json({ ok: true, ...(await providerStatus()) });
+}));
+
+app.put('/api/providers/default', wrap(async (req, res) => {
+  const id = String(req.body?.id || '').trim();
+  const entry = await setDefaultModelEntry(id);
+  if (!entry) {
+    res.status(404).json({ error: 'That saved model was not found. Add it in Settings > AI Providers.' });
+    return;
+  }
+  res.json({ ok: true, entry: publicModelEntry(entry), ...(await providerStatus()) });
 }));
 
 // ---------- chat ----------
@@ -550,8 +671,8 @@ app.get('/api/overview', wrap(async (req, res) => {
       uptime: uptimeSeconds(),
       tick: tickAt,
       channels: `${channels.filter((c) => c.connected).length}/${channels.length}`,
-      provider: ai.demoMode ? 'none' : ai.defaultProvider,
-      model: ai.demoMode ? 'none' : ai.providers[ai.defaultProvider].model,
+      provider: ai.defaultProvider || 'none',
+      model: ai.defaultModel || 'none (no model configured)',
     },
     cost: usage.total,
     sessions: {
@@ -567,6 +688,7 @@ app.get('/api/overview', wrap(async (req, res) => {
     mcp: { connected: mcp.connected, toolCount: mcp.toolCount, servers: mcp.servers.length },
     db: dbStatus(),
     demoMode: ai.demoMode,
+    hasModel: Boolean(ai.defaultEntry),
     dataDir: paths.data,
     dataWritable: dataDirWritable,
   });
@@ -618,8 +740,10 @@ app.get('/api/instances', wrap(async (req, res) => {
         id: 'provider',
         name: 'AI provider',
         kind: 'provider',
-        status: ai.demoMode ? 'demo' : 'online',
-        detail: ai.demoMode ? 'No key saved. Demo mode.' : `${ai.defaultProvider} • ${ai.providers[ai.defaultProvider].model}`,
+        status: ai.defaultEntry ? 'online' : 'demo',
+        detail: ai.defaultEntry
+          ? `${ai.defaultProvider} • ${ai.defaultModel}`
+          : 'No model configured. Add one in Settings > AI Providers.',
         uptime: null,
         memoryMb: null,
       },
@@ -719,10 +843,10 @@ async function bootstrap() {
   if (!dataDirWritable) {
     console.warn(`[WARN] Data folder ${paths.data} is not writable. Settings will not persist.`);
   }
-  if (ai.demoMode) {
-    console.log('[DEMO MODE] No AI keys - Dashboard still works, add key in Config');
+  if (!ai.defaultEntry) {
+    console.log('[AI] No model configured. Dashboard and tools still work. Add one in Settings > AI Providers.');
   } else {
-    console.log(`[gateway] AI provider: ${ai.defaultProvider} (${ai.providers[ai.defaultProvider].model})`);
+    console.log(`[gateway] AI model: ${ai.defaultProvider}/${ai.defaultModel}`);
   }
 
   server.listen(PORT, HOST, () => {

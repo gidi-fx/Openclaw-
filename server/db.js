@@ -44,6 +44,15 @@ const MIGRATIONS = [
      data JSONB NOT NULL,
      updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
    )`,
+  `CREATE TABLE IF NOT EXISTS openclaw_models (
+     id TEXT PRIMARY KEY,
+     provider TEXT NOT NULL,
+     model_name TEXT NOT NULL,
+     api_key_encrypted TEXT NOT NULL DEFAULT '',
+     display_name TEXT NOT NULL DEFAULT '',
+     is_default BOOLEAN NOT NULL DEFAULT false,
+     created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+   )`,
 ];
 
 export async function initDb() {
@@ -71,7 +80,7 @@ export async function initDb() {
     state.pool = pool;
     state.ready = true;
     state.lastError = '';
-    state.tables = ['openclaw_config', 'openclaw_sessions', 'whatsapp_auth', 'bot_tokens', 'installed_skills'];
+    state.tables = ['openclaw_config', 'openclaw_sessions', 'whatsapp_auth', 'bot_tokens', 'installed_skills', 'openclaw_models'];
     console.log(`[db] Postgres ready at ${state.urlHost}`);
     return true;
   } catch (err) {
@@ -149,6 +158,37 @@ export async function dbSaveInstalledSkills(skills) {
        ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data, updated_at = now()`,
       [skill.id, JSON.stringify(skill)],
     );
+  }
+}
+
+export async function dbListModels() {
+  if (!dbEnabled()) return null;
+  const { rows } = await query(
+    `SELECT id, provider, model_name, api_key_encrypted, display_name, is_default, created_at
+     FROM openclaw_models ORDER BY created_at ASC`,
+  );
+  return rows;
+}
+
+export async function dbReplaceModels(models) {
+  if (!dbEnabled()) return;
+  const client = await state.pool.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query('DELETE FROM openclaw_models');
+    for (const model of models) {
+      await client.query(
+        `INSERT INTO openclaw_models (id, provider, model_name, api_key_encrypted, display_name, is_default)
+         VALUES ($1, $2, $3, $4, $5, $6)`,
+        [model.id, model.provider, model.model, model.apiKey || '', model.displayName || '', Boolean(model.isDefault)],
+      );
+    }
+    await client.query('COMMIT');
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw err;
+  } finally {
+    client.release();
   }
 }
 

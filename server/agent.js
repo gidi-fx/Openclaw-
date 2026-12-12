@@ -6,7 +6,8 @@ import { appendToolAudit, memoryForPrompt, NATIVE_TOOLS, runTool, toolTraceEntry
 import { callMcpTool, isMcpTool, mcpTools } from './mcp.js';
 import { estimateCost, nowIso, trimText } from './util.js';
 
-export const DEMO_MESSAGE = '⚠️ No AI key set. Go to Settings > AI Providers to add Anthropic/OpenAI/Gemini/OpenRouter/Groq key to activate.';
+export const NO_MODEL_MESSAGE = 'No AI model configured. Add an API key and a model name in Settings > AI Providers.';
+export const DEMO_MESSAGE = NO_MODEL_MESSAGE;
 
 const MAX_STEPS = Number(process.env.AGENT_MAX_STEPS || 10);
 const locks = new Map();
@@ -76,9 +77,8 @@ async function recordUsage(provider, model, usage) {
   return { tokensIn, tokensOut, cost };
 }
 
-function modelLabel(provider, ai) {
-  const model = ai.providers[provider].model;
-  return model.startsWith(`${provider}/`) ? model : `${provider}/${model}`;
+function modelLabel(ai) {
+  return ai.defaultModel ? `${ai.defaultProvider}/${ai.defaultModel}` : 'none (no model configured)';
 }
 
 function parseCommand(text) {
@@ -97,10 +97,9 @@ export async function handleCommand(text, session, config, ai) {
     };
   }
   if (cmd === '/status') {
-    const target = session.model ? splitModelSpec(session.model, ai.defaultProvider, ai) : null;
-    const defaultModel = modelLabel(ai.defaultProvider, ai);
+    const target = session.model ? splitModelSpec(session.model, ai) : null;
     return {
-      reply: `Gateway: online\nDemo mode: ${ai.demoMode ? 'yes' : 'no'}\nDefault provider: ${ai.defaultProvider}\nSession model: ${target ? `${target.provider}/${target.model}` : defaultModel}\nMessages: ${session.messages.length}`,
+      reply: `Gateway: online\nDemo mode: ${ai.demoMode ? 'yes' : 'no'}\nDefault model: ${modelLabel(ai)}\nSession model: ${target ? `${target.provider}/${target.model}` : 'default'}\nMessages: ${session.messages.length}`,
     };
   }
   if (cmd === '/tools') {
@@ -114,18 +113,18 @@ export async function handleCommand(text, session, config, ai) {
   }
   if (cmd === '/model') {
     if (!arg || arg === 'list') {
-      const rows = PROVIDER_IDS.map((id) => `${id}: ${ai.providers[id].model}${ai.providers[id].configured ? '' : ' (no key)'}`);
+      const rows = (ai.entries || []).map((entry) => `${entry.provider}/${entry.model}${entry.isDefault ? ' (default)' : ''}`);
       return {
-        reply: `Current: ${session.model || modelLabel(ai.defaultProvider, ai)}\n\n${rows.join('\n')}\n\nSwitch with: /model gpt-4o or /model anthropic/claude-sonnet-4-5`,
+        reply: `Current: ${session.model || modelLabel(ai)}\n\n${rows.length ? rows.join('\n') : 'No model saved yet.'}\n\nAdd models in Settings > AI Providers. Switch with: /model groq/<model-name>`,
       };
     }
     if (arg === 'reset' || arg === 'default') {
       delete session.model;
       await saveSession(session);
-      return { reply: `Model reset. Using ${modelLabel(ai.defaultProvider, ai)}.` };
+      return { reply: `Model reset. Using ${modelLabel(ai)}.` };
     }
-    const target = splitModelSpec(arg, ai.defaultProvider, ai);
-    if (!target) return { reply: `Unknown model: ${arg}` };
+    const target = splitModelSpec(arg, ai);
+    if (!target) return { reply: `Unknown model: ${arg}. Add it in Settings > AI Providers first.` };
     if (!ai.providers[target.provider]?.configured) {
       return { reply: `No key saved for ${PROVIDER_META[target.provider].label}. Go to Settings > AI Providers to add it.` };
     }
@@ -151,11 +150,10 @@ export async function runAgent({ text, sessionId = MAIN_SESSION, channel = 'webc
       return { reply: command.reply, provider: 'system', model: 'command', session: fresh, trace: [] };
     }
 
-    if (ai.demoMode) {
-      fresh.messages.push({ role: 'user', content: text, channel, at: nowIso() });
-      fresh.messages.push({ role: 'assistant', content: DEMO_MESSAGE, channel, at: nowIso() });
-      await saveSession(fresh);
-      return { reply: DEMO_MESSAGE, provider: 'demo', model: 'demo', demo: true, session: fresh, trace: [] };
+    if (!ai.defaultEntry) {
+      const err = new Error(NO_MODEL_MESSAGE);
+      err.status = 400;
+      throw err;
     }
 
     if (!fresh.model) {
@@ -166,7 +164,7 @@ export async function runAgent({ text, sessionId = MAIN_SESSION, channel = 'webc
 
     let target = null;
     if (fresh.model) {
-      const split = splitModelSpec(fresh.model, ai.defaultProvider, ai);
+      const split = splitModelSpec(fresh.model, ai);
       if (split && ai.providers[split.provider]?.configured) target = split;
     }
     if (!target) {
@@ -174,10 +172,9 @@ export async function runAgent({ text, sessionId = MAIN_SESSION, channel = 'webc
       if (resolved.provider) target = { provider: resolved.provider, model: resolved.model };
     }
     if (!target) {
-      fresh.messages.push({ role: 'user', content: text, channel, at: nowIso() });
-      fresh.messages.push({ role: 'assistant', content: DEMO_MESSAGE, channel, at: nowIso() });
-      await saveSession(fresh);
-      return { reply: DEMO_MESSAGE, provider: 'demo', model: 'demo', demo: true, session: fresh, trace: [] };
+      const err = new Error(NO_MODEL_MESSAGE);
+      err.status = 400;
+      throw err;
     }
 
     const providerCfg = ai.providers[target.provider];

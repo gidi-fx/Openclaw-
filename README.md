@@ -19,16 +19,16 @@ An OpenClaw-style AI gateway that runs on Render.com. It starts with **zero AI k
 
 ---
 
-## Demo mode (no keys)
+## No keys, no model set
 
-Without a key the gateway does **not** crash and does **not** exit:
+Without a key or model the gateway does **not** crash and does **not** exit:
 
-- `GET /health` → `200 {"status":"demo","message":"Add AI key"}`
-- `POST /api/chat` → `⚠️ No AI key set. Go to Settings > AI Providers to add Anthropic/OpenAI/Gemini/OpenRouter/Groq key to activate.`
+- `GET /health` → `200 {"status":"demo","message":"Add an AI model in Settings"}`
+- `POST /api/chat` → `400 {"error":"No AI model configured. Add an API key and a model name in Settings > AI Providers."}`
 - The dashboard, channels, sessions, cron, tools, skills and MCP settings all work.
-- Startup log: `[DEMO MODE] No AI keys - Dashboard still works, add key in Config`
+- Startup log: `[AI] No model configured. Dashboard and tools still work. Add one in Settings > AI Providers.`
 
-Provider priority when several keys exist: **OpenRouter → Groq → Anthropic → OpenAI → Gemini → Ollama**.
+**No model name is hardcoded in the backend.** The user adds every provider + model pair in the UI. The model used by chat is the saved default; there is no fallback model.
 
 ---
 
@@ -39,8 +39,8 @@ Provider priority when several keys exist: **OpenRouter → Groq → Anthropic �
 | Access | Open gateway. No `OPENCLAW_GATEWAY_TOKEN`, no cookie, no Bearer check. `/health` and all `/api` routes answer without a token. |
 | Dashboard | Dark UI. Sidebar: Chat, Overview, Channels, Instances, Sessions, Usage, Cron Jobs, Agents, Skills, Tools, Settings. Mobile layout. Yellow demo banner. |
 | Storage | If `DATABASE_URL` is set, config, sessions, bot tokens and installed skills go to Postgres (auto-migration on boot). Otherwise the data folder is used. The app boots with no database. |
-| AI providers | OpenRouter, Anthropic, OpenAI, Google Gemini, Groq, Ollama. Keys stay in the backend and are masked in the UI. Test button per provider. |
-| Models | Per-session switch with `/model gpt-4o`, `/model claude-sonnet-4-5`, `/model gemini`, `/model openrouter/auto`, `/model reset`. |
+| AI providers | Add any number of provider + model pairs in Settings > AI Providers. Keys stay in the backend, are encrypted, and are masked in the UI. Test button checks the key and the model. Saved table with Set Default and Delete. |
+| Models | The default comes from the saved list. Change it with the Default Model selector or per session with `/model groq/<model-id>` and `/model reset`. |
 | Native tools | `shell`, `read_file`, `write_file`, `list_files`, `http_fetch`, `memory_set`, `memory_get`, `browser_open` (Playwright). |
 | Kali tools | `nmap`, `nikto`, `gobuster`, `ffuf`, `whatweb`, `dirb`, `wfuzz`, `sqlmap`, `dnsenum`, `dig`, `whois`, `host`, plus `hydra`, `john`, `hashcat`, `netcat`, `socat`, `tcpdump` for shell use. Green/red dot per tool. Run button opens a target modal and prints to a terminal view. |
 | HexStrike MCP | 100+ security tools over MCP stdio. Settings → MCP Servers has the on/off switch, Connected/Disconnected status, a **Connect HexStrike** button and the loaded tool list. |
@@ -55,19 +55,27 @@ Provider priority when several keys exist: **OpenRouter → Groq → Anthropic �
 
 ## Provider settings
 
-Settings → AI Providers has one input per provider. All are optional. Fields are password inputs and are masked after save.
+Settings → AI Providers has three parts:
 
-| Provider | Env var | Default model |
-| --- | --- | --- |
-| OpenRouter | `OPENROUTER_API_KEY` | `openrouter/auto` |
-| Groq | `GROQ_API_KEY` | `llama-3.3-70b-versatile` |
-| Anthropic | `ANTHROPIC_API_KEY` | `claude-sonnet-4-5` |
-| OpenAI | `OPENAI_API_KEY` | `gpt-4o` |
-| Google Gemini | `GEMINI_API_KEY` | `gemini-2.0-flash` |
-| Ollama | `OLLAMA_BASE_URL` | `llama3` |
+1. **Add AI Provider**: provider dropdown, model name (required, any id the provider lists), API key (optional, password field), display name, then **Test Key & Model** and **Save**.
+2. **Saved Providers**: table with Provider | Model | Status | Default? | Actions (Set Default, Delete). You can save many models for the same provider.
+3. **Default Model**: dropdown over all saved provider + model pairs.
 
-- **Test** sends a tiny real request and shows ✓ or the provider error.
-- **Default provider** selects the provider for new chats.
+When the list is empty the page shows the banner **No AI model configured - Add one in Settings > AI Providers**.
+
+| Provider | Env var for the key |
+| --- | --- |
+| OpenRouter | `OPENROUTER_API_KEY` |
+| Groq | `GROQ_API_KEY` |
+| Anthropic | `ANTHROPIC_API_KEY` |
+| OpenAI | `OPENAI_API_KEY` |
+| Google Gemini | `GEMINI_API_KEY` |
+| Ollama | `OLLAMA_BASE_URL` |
+
+- **Test** reads the provider model list, then sends one tiny chat request. A model that is not in the list gets a clear error with similar ids, not a 404 later in chat.
+- **Save** checks the model against the provider model list before it writes.
+- Keys are encrypted with AES-256-GCM. Set `ENCRYPTION_KEY` to keep them readable after a restart on the free tier; without it the app derives the key from `DATABASE_URL`, or uses `data/secret.key`.
+- **Storage**: table `openclaw_models` in Postgres (`provider`, `model_name`, `api_key_encrypted`, `display_name`, `is_default`), and the default pair is also stored in `openclaw_config` under `default_model`. Without Postgres the same data goes to `data/aiProviders.json`.
 - **Ollama** needs a public URL on Render. `127.0.0.1:11434` is not reachable from Render.
 
 ---
