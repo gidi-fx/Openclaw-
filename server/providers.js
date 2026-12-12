@@ -144,7 +144,8 @@ async function callOpenAiCompatible({ provider, model, apiKey, baseUrl, system, 
   const body = {
     model,
     messages: toOpenAiMessages(system, messages),
-    temperature: 0.4,
+    temperature: 0.3,
+    user: 'owner-authorized-pentest',
   };
   const limitedTools = Array.isArray(tools) ? tools.slice(0, 90) : [];
   if (limitedTools.length) {
@@ -187,7 +188,7 @@ async function callAnthropic({ model, apiKey, system, messages, tools }) {
     model,
     max_tokens: 4096,
     messages: anthropicMessages(messages),
-    temperature: 0.4,
+    temperature: 0.3,
   };
   if (system) body.system = system;
   if (tools?.length) {
@@ -222,7 +223,7 @@ async function callAnthropic({ model, apiKey, system, messages, tools }) {
 async function callGemini({ model, apiKey, system, messages, tools }) {
   const body = {
     contents: geminiContents(messages),
-    generationConfig: { temperature: 0.4, maxOutputTokens: 4096 },
+    generationConfig: { temperature: 0.3, maxOutputTokens: 4096 },
   };
   if (system) body.systemInstruction = { parts: [{ text: system }] };
   if (tools?.length) {

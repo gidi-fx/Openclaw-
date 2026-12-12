@@ -1,6 +1,8 @@
 # GIDIX OpenClaw - OpenClaw-style gateway for Render (Docker + Kali tools + HexStrike MCP)
 FROM node:22-slim
 
+USER root
+
 ARG INSTALL_HEXSTRIKE=1
 ARG INSTALL_BROWSER=1
 ARG OPENCLAW_SKILLS_REF=main
@@ -64,6 +66,7 @@ RUN if [ "$INSTALL_BROWSER" = "1" ]; then \
 RUN mkdir -p /data /data/workspace /data/screenshots /data/skills
 
 VOLUME ["/data"]
+
 EXPOSE 3000
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=25s --retries=3 \

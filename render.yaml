@@ -7,8 +7,9 @@ services:
     runtime: docker
     dockerfilePath: ./Dockerfile
     dockerContext: .
+    dockerCommand: ""
     plan: free
-    region: oregon
+    region: Oregon
     autoDeploy: true
     healthCheckPath: /health
     envVars:

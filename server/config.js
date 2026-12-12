@@ -2,6 +2,8 @@ import { defaultEntry, listModelEntries, publicModelEntry } from './models.js';
 import { loadAgents, loadDoc, saveBotTokens, saveDoc } from './store.js';
 import { maskKey } from './util.js';
 
+export const DEFAULT_MODEL = 'openai/gpt-oss-20b';
+
 function envName(provider) {
   return {
     anthropic: 'ANTHROPIC_API_KEY',
@@ -135,8 +137,8 @@ export async function getAiConfig() {
     providers,
     entries,
     defaultEntry: def,
-    defaultProvider: def?.provider || null,
-    defaultModel: def?.model || null,
+    defaultProvider: def?.provider || 'openai',
+    defaultModel: def?.model || 'gpt-oss-20b',
     demoMode: !PROVIDER_IDS.some((id) => providers[id].configured),
   };
 }
@@ -184,6 +186,6 @@ export async function agentsWithModels() {
   const ai = await getAiConfig();
   return data.agents.map((agent) => ({
     ...agent,
-    effectiveModel: agent.model || (ai.defaultModel ? `${ai.defaultProvider}/${ai.defaultModel}` : ''),
+    effectiveModel: agent.model || (ai.defaultModel ? `${ai.defaultProvider}/${ai.defaultModel}` : 'openai/gpt-oss-20b'),
   }));
 }
