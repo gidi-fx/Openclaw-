@@ -19,7 +19,7 @@ ENV NODE_ENV=production \
 RUN set -eux; \
     apt-get update; \
     apt-get install -y --no-install-recommends \
-      ca-certificates curl wget git tini gosu python3 python3-pip \
+      ca-certificates curl wget git python3 python3-pip \
       net-tools dnsutils whois socat tcpdump netcat-traditional; \
     for pkg in nmap nikto gobuster whatweb dnsenum dnsrecon dirb ffuf wfuzz sqlmap \
       hydra medusa john hashcat smbclient enum4linux nbtscan sslscan wafw00f \
@@ -61,11 +61,7 @@ RUN if [ "$INSTALL_BROWSER" = "1" ]; then \
       npx playwright install --with-deps chromium; \
     fi
 
-# Entrypoint fixes disk ownership, then drops root.
-COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
-RUN chmod +x /usr/local/bin/docker-entrypoint.sh \
- && mkdir -p /data /data/workspace /data/screenshots /data/skills \
- && chown -R node:node /app /data
+RUN mkdir -p /data /data/workspace /data/screenshots /data/skills
 
 VOLUME ["/data"]
 EXPOSE 3000
@@ -73,5 +69,4 @@ EXPOSE 3000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=25s --retries=3 \
   CMD curl -fsS http://127.0.0.1:${PORT:-3000}/health || exit 1
 
-ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/docker-entrypoint.sh"]
 CMD ["node", "server/index.js"]
