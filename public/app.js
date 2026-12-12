@@ -889,8 +889,15 @@ function closeModal() {
 function openRunModal(job) {
   modalJob = job;
   $('#modal-title').textContent = `Run ${job.label}`;
-  const targetField = job.kind === 'kali' && job.targetKind !== 'none'
-    ? `<div class="field"><label>Target ${job.targetKind === 'url' ? '(URL or host)' : '(host, IP or CIDR)'}</label><input id="tool-target" placeholder="${job.targetKind === 'url' ? 'https://example.com' : 'example.com'}" autocomplete="off" /></div>`
+  const targetKinds = {
+    url: { label: 'Target (URL or host)', placeholder: 'https://example.com' },
+    query: { label: 'Search text', placeholder: 'Apache 2.4' },
+    domain: { label: 'Target (domain)', placeholder: 'example.com' },
+    host: { label: 'Target (host, IP or CIDR)', placeholder: 'example.com' },
+  };
+  const targetKind = targetKinds[job.targetKind];
+  const targetField = job.kind === 'kali' && targetKind
+    ? `<div class="field"><label>${targetKind.label}</label><input id="tool-target" placeholder="${targetKind.placeholder}" autocomplete="off" /></div>`
     : '';
   const argsField = job.kind === 'mcp'
     ? `<div class="field"><label>Arguments (JSON)</label><textarea id="tool-args" rows="4" spellcheck="false">${esc(JSON.stringify(job.args || { target: '' }, null, 2))}</textarea></div>`

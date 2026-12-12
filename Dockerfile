@@ -24,7 +24,8 @@ RUN set -eux; \
       net-tools dnsutils whois socat tcpdump netcat-traditional; \
     for pkg in nmap nikto gobuster whatweb dnsenum dnsrecon dirb ffuf wfuzz sqlmap \
       hydra medusa john hashcat smbclient enum4linux nbtscan sslscan wafw00f \
-      traceroute iputils-ping exploitdb seclists python3-impacket masscan; do \
+      traceroute iputils-ping exploitdb seclists python3-impacket masscan \
+      samba-common-bin snmp ldap-utils wapiti testssl.sh; do \
       apt-get install -y --no-install-recommends "$pkg" \
         || echo "WARN: $pkg is not packaged for this Debian release"; \
     done; \

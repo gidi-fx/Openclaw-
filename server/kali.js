@@ -17,7 +17,8 @@ function wordlist() {
 
 /**
  * Kali tools the gateway can run from the Tools page.
- * kind: host (host/IP/CIDR), domain (host name) or url (http/https).
+ * kind: host (host/IP/CIDR), domain (host name), url (http/https), query (text) or none.
+ * binary: the command to run when it differs from the id.
  */
 export const KALI_TOOLS = [
   {
@@ -28,6 +29,26 @@ export const KALI_TOOLS = [
     kind: 'host',
     timeout: 300,
     args: (target) => ['-sV', '-T4', '--top-ports', '200', target],
+  },
+  {
+    id: 'nmap-vuln',
+    binary: 'nmap',
+    label: 'Nmap vuln scan',
+    category: 'Network',
+    description: 'Run the Nmap vulnerability scripts against a host.',
+    kind: 'host',
+    timeout: 600,
+    args: (target) => ['-sV', '--script', 'vuln', '-T4', target],
+  },
+  {
+    id: 'nmap-ping',
+    binary: 'nmap',
+    label: 'Nmap ping sweep',
+    category: 'Network',
+    description: 'List the hosts that answer in a CIDR range.',
+    kind: 'host',
+    timeout: 240,
+    args: (target) => ['-sn', '-T4', target],
   },
   {
     id: 'nikto',
@@ -192,6 +213,107 @@ export const KALI_TOOLS = [
     args: (target) => ['-a', target],
   },
   {
+    id: 'smbclient',
+    label: 'smbclient',
+    category: 'SMB',
+    description: 'List the SMB shares of a host with no login.',
+    kind: 'host',
+    timeout: 120,
+    args: (target) => ['-L', `//${target}`, '-N', '-g'],
+  },
+  {
+    id: 'rpcclient',
+    label: 'rpcclient',
+    category: 'SMB',
+    description: 'List Windows users over an anonymous RPC session.',
+    kind: 'host',
+    timeout: 120,
+    args: (target) => ['-U', '', '-N', target, '-c', 'enumdomusers'],
+  },
+  {
+    id: 'nmblookup',
+    label: 'nmblookup',
+    category: 'SMB',
+    description: 'Ask a host for its NetBIOS names.',
+    kind: 'host',
+    timeout: 60,
+    args: (target) => ['-A', target],
+  },
+  {
+    id: 'snmpwalk',
+    label: 'SNMP walk',
+    category: 'SNMP',
+    description: 'Read the SNMP tree with the common public community.',
+    kind: 'host',
+    timeout: 180,
+    args: (target) => ['-v2c', '-c', 'public', '-t', '3', '-r', '1', target],
+  },
+  {
+    id: 'ldapsearch',
+    label: 'LDAP search',
+    category: 'Directory',
+    description: 'Read the root DSE of an LDAP server with no login.',
+    kind: 'host',
+    timeout: 120,
+    args: (target) => ['-x', '-H', `ldap://${target}`, '-s', 'base', '-b', ''],
+  },
+  {
+    id: 'curl-headers',
+    binary: 'curl',
+    label: 'HTTP headers',
+    category: 'Web',
+    description: 'Show the response headers and the redirect chain.',
+    kind: 'url',
+    timeout: 60,
+    args: (target) => ['-sS', '-I', '-L', '--max-time', '25', target],
+  },
+  {
+    id: 'wget-spider',
+    binary: 'wget',
+    label: 'wget spider',
+    category: 'Web',
+    description: 'Follow links on a site one level deep and list the URLs.',
+    kind: 'url',
+    timeout: 240,
+    args: (target) => ['--spider', '-r', '-l', '1', '--no-parent', '--timeout', '10', target],
+  },
+  {
+    id: 'wapiti',
+    label: 'Wapiti',
+    category: 'Web',
+    description: 'Black box web scanner for common vulnerabilities.',
+    kind: 'url',
+    timeout: 600,
+    args: (target) => ['-u', target, '-f', 'txt', '--flush-session'],
+  },
+  {
+    id: 'testssl.sh',
+    label: 'testssl.sh',
+    category: 'TLS',
+    description: 'Deep TLS and certificate check with testssl.sh.',
+    kind: 'url',
+    timeout: 300,
+    args: (target) => ['--quiet', '--color', '0', target],
+  },
+  {
+    id: 'searchsploit',
+    label: 'SearchSploit',
+    category: 'Exploits',
+    description: 'Search the local Exploit-DB copy for a product or CVE.',
+    kind: 'query',
+    timeout: 60,
+    args: (query) => ['--colour', 'never', query],
+  },
+  {
+    id: 'ss',
+    label: 'ss',
+    category: 'Local',
+    description: 'List the listening TCP and UDP ports in this container.',
+    kind: 'none',
+    timeout: 30,
+    args: () => ['-tulpn'],
+  },
+  {
     id: 'tcpdump',
     label: 'tcpdump',
     category: 'Network',
@@ -211,12 +333,14 @@ const INSTALLED_ONLY = [
   { id: 'socat', label: 'Socat', description: 'Bidirectional data relay.' },
   { id: 'curl', label: 'curl', description: 'HTTP client.' },
   { id: 'wget', label: 'wget', description: 'File downloader.' },
-  { id: 'smbclient', label: 'smbclient', description: 'SMB share and file access.' },
   { id: 'medusa', label: 'Medusa', description: 'Parallel login brute force.' },
   { id: 'masscan', label: 'masscan', description: 'Fast port scan. Needs root and extra flags.' },
-  { id: 'searchsploit', label: 'SearchSploit', description: 'Search the local Exploit-DB copy.' },
   { id: 'impacket-smbserver', label: 'Impacket', description: 'SMB, Kerberos and AD scripts.' },
 ];
+
+function binOf(tool) {
+  return tool.binary || tool.id;
+}
 
 function which(binary) {
   return new Promise((resolve) => {
@@ -266,9 +390,9 @@ let cache = { at: 0, value: null };
 
 export async function kaliStatus() {
   if (cache.value && Date.now() - cache.at < 60000) return cache.value;
-  const all = [...KALI_TOOLS.map((t) => ({ ...t, runnable: t.kind !== 'none' })), ...INSTALLED_ONLY.map((t) => ({ ...t, runnable: false }))];
+  const all = [...KALI_TOOLS.map((t) => ({ ...t, runnable: true })), ...INSTALLED_ONLY.map((t) => ({ ...t, runnable: false }))];
   const checked = await Promise.all(all.map(async (tool) => {
-    const file = await which(tool.id === 'nc' ? 'nc' : tool.id);
+    const file = await which(binOf(tool));
     return {
       id: tool.id,
       label: tool.label,
@@ -295,6 +419,14 @@ export function normalizeTarget(kind, raw) {
   if (!target) throw invalid('Enter a target host or URL.');
   if (target.length > 253) throw invalid('Target is too long.');
   if (target.startsWith('-')) throw invalid('Target cannot start with "-".');
+
+  if (kind === 'query') {
+    if (target.length > 120) throw invalid('Search text is too long.');
+    if (!/^[a-zA-Z0-9 ._\-+:/]+$/.test(target)) {
+      throw invalid('Search text may only contain letters, numbers, spaces, dots, dashes, colons, slashes and plus signs.');
+    }
+    return target;
+  }
 
   if (kind === 'url') {
     const withProto = /^https?:\/\//i.test(target) ? target : `https://${target}`;
@@ -323,15 +455,16 @@ export function kaliTool(id) {
 export async function runKaliTool(id, rawTarget) {
   const tool = kaliTool(id);
   if (!tool) throw invalid(`Unknown Kali tool: ${id}`);
-  const file = await which(id);
+  const bin = binOf(tool);
+  const file = await which(bin);
   if (!file) throw invalid(`${tool.label} is not installed in this image.`);
   const target = tool.kind === 'none' ? '' : normalizeTarget(tool.kind, rawTarget);
   const args = tool.args(target);
   const started = Date.now();
-  const command = `${tool.id === 'nc' ? 'nc' : id} ${args.join(' ')}`.trim();
+  const command = `${bin} ${args.join(' ')}`.trim();
 
   return new Promise((resolve) => {
-    const child = spawn(id === 'nc' ? 'nc' : id, args, {
+    const child = spawn(bin, args, {
       timeout: tool.timeout * 1000,
       env: { ...process.env, LANG: 'C.UTF-8', TERM: 'dumb' },
     });
@@ -359,7 +492,7 @@ export async function runKaliTool(id, rawTarget) {
 
 export async function runInstalledCommand(id, args, timeoutSec = 60) {
   const safeId = String(id || '');
-  if (!/^[a-z0-9_-]+$/.test(safeId)) throw invalid('Bad tool name.');
+  if (!/^[a-z0-9._-]+$/.test(safeId)) throw invalid('Bad tool name.');
   const file = await which(safeId);
   if (!file) throw invalid(`${safeId} is not installed.`);
   const list = Array.isArray(args) ? args.map(String) : [];
