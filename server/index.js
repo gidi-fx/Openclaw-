@@ -60,6 +60,73 @@ const VERSION = '1.0.0';
 const startedAt = Date.now();
 let tickAt = nowIso();
 
+export const NVIDIA_BASE = 'https://integrate.api.nvidia.com/v1';
+export const NVIDIA_MODELS = [
+  'nvidia/llama-3.1-nemotron-70b-instruct',
+  'nvidia/llama-3.1-nemotron-ultra-253b',
+  'nvidia/nemotron-3-nano-30b-a3b',
+  'meta/llama-3.3-70b-instruct',
+  'deepseek-ai/deepseek-r1',
+];
+
+export async function callNvidia(messages, model = 'nvidia/llama-3.1-nemotron-70b-instruct') {
+  const apiKey = process.env.NVIDIA_API_KEY || '';
+  const headers = { 'Content-Type': 'application/json' };
+  if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+  const res = await fetch(`${NVIDIA_BASE}/chat/completions`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
+      model: model || 'nvidia/llama-3.1-nemotron-70b-instruct',
+      messages,
+      temperature: 0.3,
+      max_tokens: 2048,
+    }),
+  });
+  if (!res.ok) {
+    const err = await res.text().catch(() => '');
+    throw new Error(`NVIDIA API error (${res.status}): ${err}`);
+  }
+  return res.json();
+}
+
+export const BLOCKRUN_BASE = 'https://blockrun.ai/api/v1';
+export const BLOCKRUN_FREE_MODELS = [
+  'nvidia/nemotron-3-ultra-253b',
+  'qwen/qwen3-32b',
+  'deepseek-ai/deepseek-r1',
+  'meta/llama-3.3-70b-instruct',
+];
+
+export function callBlockRun(messages) {
+  // No api key needed, no model writing needed - BlockRun auto routes
+  return fetch(`${BLOCKRUN_BASE}/chat/completions`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      // Don't force model - let BlockRun pick free available for hacking
+      messages,
+      max_tokens: 2000,
+      temperature: 0.7,
+    }),
+  });
+}
+
+export const GROQ_BASE = 'https://api.groq.com/openai/v1';
+
+export function pickProviderAndModel(userMsg) {
+  const q = (userMsg || '').toLowerCase();
+  const isHacking = /(nmap|port|scan|pentest|nikto|gobuster|sqlmap|kali|hexstrike|exploit|vuln)/i.test(q);
+
+  if (isHacking) {
+    // Priority 1: BlockRun - free, no key, allows hacking
+    // Priority 2: Nvidia Nemotron - allows hacking
+    return { provider: 'blockrun', model: 'nvidia/nemotron-3-ultra-253b', base: BLOCKRUN_BASE, key: 'none' };
+  } else {
+    return { provider: 'groq', model: 'qwen/qwen3-32b', base: GROQ_BASE, key: process.env.GROQ_API_KEY || '' };
+  }
+}
+
 const app = express();
 app.set('trust proxy', 1);
 app.disable('x-powered-by');
@@ -298,11 +365,14 @@ app.get('/api/providers', wrap(async (req, res) => {
 
 async function providerInput(body) {
   const provider = String(body.provider || '').trim().toLowerCase();
-  const model = String(body.model || '').trim();
+  let model = String(body.model || '').trim();
   if (!PROVIDER_IDS.includes(provider)) {
     const err = new Error('Choose a provider: ' + PROVIDER_IDS.join(', ') + '.');
     err.status = 400;
     throw err;
+  }
+  if (provider === 'blockrun' && !model) {
+    model = 'auto';
   }
   if (!model) {
     const err = new Error('Model name is required. Type the exact model id from the provider.');
@@ -315,12 +385,15 @@ async function providerInput(body) {
     throw err;
   }
   const ai = await getAiConfig();
-  const apiKey = String(body.apiKey || '').trim() || ai.providers[provider].apiKey;
+  let apiKey = String(body.apiKey || '').trim() || ai.providers[provider]?.apiKey;
+  if (provider === 'nvidia' && !apiKey) {
+    apiKey = process.env.NVIDIA_API_KEY || '';
+  }
   const baseUrl = provider === 'ollama'
-    ? String(body.baseUrl || '').trim() || ai.providers[provider].baseUrl
+    ? String(body.baseUrl || '').trim() || ai.providers[provider]?.baseUrl
     : '';
-  if (provider !== 'ollama' && !apiKey) {
-    const err = new Error(`Add an API key for ${PROVIDER_META[provider].label}, or set ${PROVIDER_META[provider].keyEnv}.`);
+  if (provider !== 'ollama' && provider !== 'blockrun' && !apiKey) {
+    const err = new Error(`Add an API key for ${PROVIDER_META[provider]?.label || provider}, or set ${PROVIDER_META[provider]?.keyEnv}.`);
     err.status = 400;
     throw err;
   }
@@ -406,7 +479,8 @@ app.post('/api/chat', wrap(async (req, res) => {
     return;
   }
   const sessionId = String(req.body?.sessionId || MAIN_SESSION);
-  const result = await runAgent({ text, sessionId, channel: 'webchat' });
+  const model = req.body?.model ? String(req.body.model).trim() : undefined;
+  const result = await runAgent({ text, sessionId, channel: 'webchat', requestedModel: model });
   res.json({
     reply: result.reply,
     provider: result.provider,

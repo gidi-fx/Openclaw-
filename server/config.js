@@ -6,6 +6,8 @@ export const DEFAULT_MODEL = 'openai/gpt-oss-20b';
 
 function envName(provider) {
   return {
+    blockrun: '',
+    nvidia: 'NVIDIA_API_KEY',
     anthropic: 'ANTHROPIC_API_KEY',
     openai: 'OPENAI_API_KEY',
     gemini: 'GEMINI_API_KEY',
@@ -15,10 +17,28 @@ function envName(provider) {
   }[provider];
 }
 
-export const PROVIDER_IDS = ['openrouter', 'anthropic', 'openai', 'gemini', 'groq', 'ollama'];
+export const PROVIDER_IDS = ['blockrun', 'nvidia', 'groq', 'openrouter', 'anthropic', 'openai', 'gemini', 'ollama'];
 
-// No model names here on purpose. The user adds provider + model pairs in the UI.
+// Provider metadata for UI and configuration
 export const PROVIDER_META = {
+  blockrun: {
+    label: 'BlockRun (Free Auto)',
+    keyEnv: '',
+    hint: 'Free, no API key needed. Auto-routes to uncensored models (Nemotron/Qwen/DeepSeek).',
+    url: 'https://blockrun.ai',
+  },
+  nvidia: {
+    label: 'NVIDIA NIM',
+    keyEnv: 'NVIDIA_API_KEY',
+    hint: 'Free build tier. Nemotron models allow security testing.',
+    url: 'https://build.nvidia.com',
+  },
+  groq: {
+    label: 'Groq',
+    keyEnv: 'GROQ_API_KEY',
+    hint: 'Very fast open models.',
+    url: 'https://console.groq.com/keys',
+  },
   openrouter: {
     label: 'OpenRouter',
     keyEnv: 'OPENROUTER_API_KEY',
@@ -42,12 +62,6 @@ export const PROVIDER_META = {
     keyEnv: 'GEMINI_API_KEY',
     hint: 'Free tier available.',
     url: 'https://aistudio.google.com/apikey',
-  },
-  groq: {
-    label: 'Groq',
-    keyEnv: 'GROQ_API_KEY',
-    hint: 'Very fast open models.',
-    url: 'https://console.groq.com/keys',
   },
   ollama: {
     label: 'Ollama',
@@ -128,18 +142,18 @@ export async function getAiConfig() {
     providers[id] = {
       apiKey,
       baseUrl,
-      model: entry?.model || '',
-      configured: id === 'ollama' ? Boolean(savedBaseUrl) : Boolean(apiKey),
-      source: saved.apiKey ? 'config' : envKey ? 'env' : savedBaseUrl ? 'config' : 'none',
+      model: entry?.model || (id === 'blockrun' ? 'auto' : ''),
+      configured: id === 'blockrun' ? true : id === 'ollama' ? Boolean(savedBaseUrl) : Boolean(apiKey),
+      source: id === 'blockrun' ? 'free' : saved.apiKey ? 'config' : envKey ? 'env' : savedBaseUrl ? 'config' : 'none',
     };
   }
   return {
     providers,
     entries,
     defaultEntry: def,
-    defaultProvider: def?.provider || 'openai',
-    defaultModel: def?.model || 'gpt-oss-20b',
-    demoMode: !PROVIDER_IDS.some((id) => providers[id].configured),
+    defaultProvider: def?.provider || 'blockrun',
+    defaultModel: def?.model || 'auto',
+    demoMode: false,
   };
 }
 

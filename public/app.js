@@ -220,11 +220,22 @@ async function loadChat() {
     }
     const modelSelect = $('#model-select');
     if (modelSelect) {
-      const configured = models.models.filter((m) => m.configured);
-      const current = session.model || (models.defaultModel ? `${models.defaultProvider}/${models.defaultModel}` : '');
-      modelSelect.innerHTML = configured.length
-        ? configured.map((m) => `<option value="${esc(m.value)}" ${m.value === current ? 'selected' : ''}>${esc(m.displayName || `${m.label} · ${m.model}`)}${m.isDefault ? ' (default)' : ''}</option>`).join('')
-        : '<option value="">No AI model configured</option>';
+      const presets = [
+        { value: 'blockrun/auto', label: '[FREE NO KEY] BlockRun Auto (Nemotron) - for hacking' },
+        { value: 'nvidia/llama-3.1-nemotron-70b-instruct', label: '[FREE] Nvidia Nemotron 70B - for hacking' },
+        { value: 'groq/qwen/qwen3-32b', label: '[FREE] Groq Qwen 32B - for hacking' },
+        { value: 'groq/openai/gpt-oss-20b', label: '[FREE] Groq GPT-OSS 20B' },
+        { value: 'groq/openai/gpt-oss-120b', label: '[STRICT] Groq GPT-OSS 120B (blocks hack)' },
+      ];
+      const configured = (models.models || []).filter((m) => m.configured);
+      const current = session.model || (models.defaultModel ? `${models.defaultProvider}/${models.defaultModel}` : 'blockrun/auto');
+      const isPresetSelected = presets.some((p) => p.value === current);
+
+      const presetsHtml = `<optgroup label="Preset Models">${presets.map((p) => `<option value="${esc(p.value)}" ${p.value === current ? 'selected' : ''}>${esc(p.label)}</option>`).join('')}</optgroup>`;
+      const savedHtml = configured.length
+        ? `<optgroup label="Saved Models">${configured.map((m) => `<option value="${esc(m.value)}" ${!isPresetSelected && m.value === current ? 'selected' : ''}>${esc(m.displayName || `${m.label} · ${m.model}`)}${m.isDefault ? ' (default)' : ''}</option>`).join('')}</optgroup>`
+        : '';
+      modelSelect.innerHTML = presetsHtml + savedHtml;
     }
   } catch (err) {
     const log = $('#chat-log');
@@ -383,8 +394,8 @@ async function mountOverview() {
           <h2>Providers</h2>
           <div class="status-list">
             ${providers.providers.map((p) => `<div class="row between">
-              <div><b>${esc(p.label)}</b><div class="muted small">${esc(p.model || 'no model added')}${p.source === 'env' ? ' · env key' : ''}</div></div>
-              ${p.configured ? '<span class="badge green">ready</span>' : '<span class="badge">no key</span>'}
+              <div><b>${esc(p.label)}</b><div class="muted small">${esc(p.model || (p.id === 'blockrun' ? 'auto' : 'no model added'))}${p.source === 'env' ? ' · env key' : ''}</div></div>
+              ${p.id === 'blockrun' ? '<span class="badge green">FREE NO KEY - Auto</span>' : p.id === 'nvidia' ? '<span class="badge green">FREE - Nemotron</span>' : p.configured ? '<span class="badge green">ready</span>' : '<span class="badge">no key</span>'}
             </div>`).join('')}
           </div>
           <a class="btn small" href="#/settings" style="margin-top:12px">Manage providers</a>
@@ -1107,7 +1118,7 @@ function providersPanel(cfg) {
       <form id="provider-add-form" class="stack">
         <div class="inline-fields">
           <div class="field"><label>Provider</label><select name="provider" required>${providerOptions}</select></div>
-          <div class="field"><label>Model name (required)</label><input name="model" list="model-suggestions" placeholder="e.g. gpt-oss-20b" required /><datalist id="model-suggestions"><option value="gpt-oss-20b"></option><option value="gpt-oss-120b"></option><option value="qwen/qwen3.8-27b"></option></datalist></div>
+          <div class="field"><label>Model name</label><input name="model" list="model-suggestions" placeholder="e.g. auto, nemotron-70b, gpt-oss-20b" /><datalist id="model-suggestions"><option value="auto">BlockRun Auto (Free)</option><option value="nvidia/llama-3.1-nemotron-70b-instruct">Nvidia Nemotron 70B</option><option value="nvidia/nemotron-3-ultra-253b">Nemotron 3 Ultra 253B</option><option value="qwen/qwen3-32b">Groq Qwen 32B</option><option value="openai/gpt-oss-20b">Groq GPT-OSS 20B</option><option value="openai/gpt-oss-120b">Groq GPT-OSS 120B</option></datalist></div>
         </div>
         <div class="inline-fields">
           <div class="field"><label>API key (optional)</label><input name="apiKey" type="password" autocomplete="off" placeholder="Uses a saved key or env var when empty" /></div>
@@ -1129,7 +1140,7 @@ function providersPanel(cfg) {
         <tbody>${entries.map((m) => `<tr>
           <td>${esc(meta[m.provider]?.label || m.provider)}</td>
           <td class="mono small">${esc(m.model)}${m.displayName ? `<div class="muted small">${esc(m.displayName)}</div>` : ''}</td>
-          <td>${m.hasKey ? '<span class="badge green">key ready</span>' : '<span class="badge">no key</span>'}</td>
+          <td>${m.provider === 'blockrun' ? '<span class="badge green">FREE NO KEY - Auto</span>' : m.provider === 'nvidia' ? '<span class="badge green">FREE - Nemotron</span>' : m.hasKey ? '<span class="badge green">key ready</span>' : '<span class="badge">no key</span>'}</td>
           <td>${m.isDefault ? '<span class="badge green">default</span>' : '<span class="muted small">—</span>'}</td>
           <td><div class="row" style="gap:6px">
             ${m.isDefault ? '' : `<button class="btn small" data-make-default="${esc(m.id)}">Set Default</button>`}
@@ -1330,6 +1341,7 @@ function bindProvidersForm(cfg) {
   $('#provider-test')?.addEventListener('click', async (event) => {
     const button = event.currentTarget;
     const body = payload();
+    if (body.provider === 'blockrun' && !body.model) body.model = 'auto';
     if (!body.model) {
       setResult('<span style="color:var(--red)">Type a model name first.</span>');
       return;
@@ -1349,6 +1361,7 @@ function bindProvidersForm(cfg) {
   form?.addEventListener('submit', async (e) => {
     e.preventDefault();
     const body = payload();
+    if (body.provider === 'blockrun' && !body.model) body.model = 'auto';
     if (!body.model) {
       setResult('<span style="color:var(--red)">Model name is required.</span>');
       return;

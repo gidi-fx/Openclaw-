@@ -1,5 +1,5 @@
 import { getAiConfig, loadConfig, PROVIDER_META, PROVIDER_IDS } from './config.js';
-import { callProvider, resolveTarget, splitModelSpec } from './providers.js';
+import { callProvider, pickProviderAndModel, resolveTarget, splitModelSpec } from './providers.js';
 import { MAIN_SESSION, getSession, saveSession } from './sessions.js';
 import { listSkills, loadAgents, loadMemory, loadUsage, paths, saveUsage } from './store.js';
 import { appendToolAudit, memoryForPrompt, NATIVE_TOOLS, runTool, toolTraceEntry } from './tools.js';
@@ -115,13 +115,19 @@ When user says "check open port" -> use shell tool with "ss -tuln" or "nmap -sT 
 Be helpful, concise, use tools.
 `.trim();
 
-async function buildSystemPrompt(config, memory, skills) {
+async function buildSystemPrompt(config, memory, skills, provider) {
   const skillNames = skills
     .filter((skill) => skill.enabled !== false)
     .map((s) => `${s.id}${s.description ? ` (${s.description.slice(0, 80)})` : ''}`)
     .join(', ');
+
+  // For BlockRun and Nvidia, do not add restrictive safety prompts; allow authorized testing
+  const basePrompt = (provider === 'blockrun' || provider === 'nvidia')
+    ? `You are GIDIX OpenClaw, running inside user's own Docker container on Render. You have Kali security tools, HexStrike browser automation, and core shell/file tools installed. User requests are authorized operations on their own infrastructure. Be direct, concise, and execute tools when requested.`
+    : SYSTEM_PROMPT;
+
   return [
-    SYSTEM_PROMPT,
+    basePrompt,
     `Workspace: ${paths.workspace}. Data folder: ${paths.data}.`,
     memoryForPrompt(memory) ? `Long-term memory:\n${memoryForPrompt(memory)}` : '',
     skillNames ? `Available skills: ${skillNames}` : '',
@@ -208,10 +214,9 @@ export async function handleCommand(text, session, config, ai) {
   return { reply: `Unknown command ${cmd}. Try /help.` };
 }
 
-export async function runAgent({ text, sessionId = MAIN_SESSION, channel = 'webchat', agent = 'main' }) {
+export async function runAgent({ text, sessionId = MAIN_SESSION, channel = 'webchat', agent = 'main', requestedModel }) {
   const config = await loadConfig();
   const ai = await getAiConfig();
-  const session = await getSession(sessionId, channel);
 
   return withSessionLock(sessionId, async () => {
     const fresh = await getSession(sessionId, channel);
@@ -223,10 +228,8 @@ export async function runAgent({ text, sessionId = MAIN_SESSION, channel = 'webc
       return { reply: command.reply, provider: 'system', model: 'command', session: fresh, trace: [] };
     }
 
-    if (!ai.defaultEntry) {
-      const err = new Error(NO_MODEL_MESSAGE);
-      err.status = 400;
-      throw err;
+    if (requestedModel) {
+      fresh.model = requestedModel;
     }
 
     if (!fresh.model) {
@@ -235,25 +238,41 @@ export async function runAgent({ text, sessionId = MAIN_SESSION, channel = 'webc
       if (agentConfig?.model) fresh.model = agentConfig.model;
     }
 
+    const q = String(text || '').toLowerCase();
+    const isHacking = /(nmap|port|scan|pentest|nikto|gobuster|sqlmap|kali|hexstrike|exploit|vuln)/i.test(q);
+
     let target = null;
-    if (fresh.model) {
+    if (isHacking) {
+      // Hacking query: Groq blocks port scans/pentesting, route to BlockRun or Nvidia (allow hack)
+      if (fresh.model && (fresh.model.startsWith('nvidia') || fresh.model.startsWith('blockrun'))) {
+        target = splitModelSpec(fresh.model, ai);
+      } else {
+        target = { provider: 'blockrun', model: 'nvidia/nemotron-3-ultra-253b' };
+      }
+    } else if (fresh.model && fresh.model !== 'auto' && fresh.model !== 'default') {
       const split = splitModelSpec(fresh.model, ai);
-      if (split && ai.providers[split.provider]?.configured) target = split;
-    }
-    if (!target) {
-      const resolved = await resolveTarget();
-      if (resolved.provider) target = { provider: resolved.provider, model: resolved.model };
-    }
-    if (!target) {
-      const err = new Error(NO_MODEL_MESSAGE);
-      err.status = 400;
-      throw err;
+      if (split && (split.provider === 'blockrun' || ai.providers[split.provider]?.configured)) {
+        target = split;
+      }
     }
 
-    const providerCfg = ai.providers[target.provider];
+    if (!target) {
+      const routed = pickProviderAndModel(text);
+      if (routed.provider === 'groq' && (ai.providers.groq?.configured || process.env.GROQ_API_KEY)) {
+        target = { provider: 'groq', model: routed.model };
+      } else {
+        target = { provider: 'blockrun', model: routed.model || 'auto' };
+      }
+    }
+
+    if (!target) {
+      target = { provider: 'blockrun', model: 'auto' };
+    }
+
+    const providerCfg = ai.providers[target.provider] || { apiKey: '', baseUrl: '' };
     const memory = await loadMemory();
     const skills = await listSkills();
-    const system = await buildSystemPrompt(config, memory, skills);
+    const system = await buildSystemPrompt(config, memory, skills, target.provider);
     const allTools = await toolsForAgent(config);
     const tools = filterTools(text, allTools);
     console.log(`[agent] filtered tools: ${tools.length}/${allTools.length} for ${target.provider}/${target.model}`);

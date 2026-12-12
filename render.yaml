@@ -38,3 +38,5 @@ services:
         value: ""
       - key: GROQ_API_KEY
         value: ""
+      - key: NVIDIA_API_KEY
+        value: ""

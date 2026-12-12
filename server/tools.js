@@ -94,6 +94,18 @@ export const NATIVE_TOOLS = [
       required: ['url'],
     },
   },
+  {
+    name: 'kali_run',
+    description: 'Run an installed Kali security tool (nmap, nikto, whatweb, gobuster, ffuf, sqlmap, ss) against a target. For authorized testing on user\'s own infrastructure only.',
+    parameters: {
+      type: 'object',
+      properties: {
+        tool: { type: 'string', description: 'Tool id (e.g. nmap, nikto, whatweb, gobuster, ffuf, sqlmap, ss)' },
+        target: { type: 'string', description: 'Target host, domain, or URL' },
+      },
+      required: ['tool'],
+    },
+  },
 ];
 
 async function browserOpen(args) {
@@ -181,6 +193,11 @@ export async function runTool(name, args = {}) {
     }
     case 'browser_open':
       return browserOpen(args);
+    case 'kali_run': {
+      const { runKaliTool } = await import('./kali.js');
+      const res = await runKaliTool(args.tool, args.target);
+      return res.output;
+    }
     default:
       throw new Error(`Unknown tool: ${name}`);
   }

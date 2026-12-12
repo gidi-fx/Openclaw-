@@ -1,14 +1,50 @@
 import { PROVIDER_IDS, getAiConfig } from './config.js';
 import { fetchJson } from './util.js';
 
+export const NVIDIA_BASE = 'https://integrate.api.nvidia.com/v1';
+export const NVIDIA_MODELS = [
+  'nvidia/llama-3.1-nemotron-70b-instruct',
+  'nvidia/llama-3.1-nemotron-ultra-253b',
+  'nvidia/nemotron-3-nano-30b-a3b',
+  'meta/llama-3.3-70b-instruct',
+  'deepseek-ai/deepseek-r1',
+];
+
+export const BLOCKRUN_BASE = 'https://blockrun.ai/api/v1';
+export const BLOCKRUN_FREE_MODELS = [
+  'nvidia/nemotron-3-ultra-253b',
+  'qwen/qwen3-32b',
+  'deepseek-ai/deepseek-r1',
+  'meta/llama-3.3-70b-instruct',
+];
+
+export const GROQ_BASE = 'https://api.groq.com/openai/v1';
+
+export function pickProviderAndModel(userMsg) {
+  const q = (userMsg || '').toLowerCase();
+  const isHacking = /(nmap|port|scan|pentest|nikto|gobuster|sqlmap|kali|hexstrike|exploit|vuln)/i.test(q);
+
+  if (isHacking) {
+    // Priority 1: BlockRun - free, no key, allows hacking
+    // Priority 2: Nvidia Nemotron - allows hacking
+    return { provider: 'blockrun', model: 'nvidia/nemotron-3-ultra-253b', base: BLOCKRUN_BASE, key: 'none' };
+  } else {
+    return { provider: 'groq', model: 'qwen/qwen3-32b', base: GROQ_BASE, key: process.env.GROQ_API_KEY || '' };
+  }
+}
+
 function openAiBase(provider, baseUrl) {
   switch (provider) {
+    case 'nvidia':
+      return NVIDIA_BASE;
+    case 'blockrun':
+      return BLOCKRUN_BASE;
     case 'openai':
       return 'https://api.openai.com/v1';
     case 'openrouter':
       return 'https://openrouter.ai/api/v1';
     case 'groq':
-      return 'https://api.groq.com/openai/v1';
+      return GROQ_BASE;
     case 'ollama':
       return `${(baseUrl || 'http://127.0.0.1:11434').replace(/\/$/, '')}/v1`;
     default:
@@ -22,7 +58,7 @@ export function splitModelSpec(spec, ai) {
   if (!raw) return null;
   const lowered = raw.toLowerCase();
   if (lowered === 'default' || lowered === 'auto') {
-    return ai.defaultEntry ? { provider: ai.defaultEntry.provider, model: ai.defaultEntry.model } : null;
+    return ai?.defaultEntry ? { provider: ai.defaultEntry.provider, model: ai.defaultEntry.model } : { provider: 'blockrun', model: 'auto' };
   }
 
   const slash = raw.indexOf('/');
@@ -31,18 +67,19 @@ export function splitModelSpec(spec, ai) {
     const model = raw.slice(slash + 1);
     if (PROVIDER_IDS.includes(prefix) && model) return { provider: prefix, model };
   }
-  const saved = (ai.entries || []).find((entry) => entry.model === raw);
+  const saved = (ai?.entries || []).find((entry) => entry.model === raw);
   if (saved) return { provider: saved.provider, model: saved.model };
+  if (/^nemotron/i.test(raw)) return { provider: 'nvidia', model: raw };
   if (/^claude/i.test(raw)) return { provider: 'anthropic', model: raw };
   if (/^(gpt|o1|o3|o4|chatgpt)/i.test(raw)) return { provider: 'openai', model: raw };
   if (/^gemini/i.test(raw)) return { provider: 'gemini', model: raw };
-  if (ai.defaultProvider) return { provider: ai.defaultProvider, model: raw };
-  return null;
+  if (ai?.defaultProvider) return { provider: ai.defaultProvider, model: raw };
+  return { provider: 'blockrun', model: raw || 'auto' };
 }
 
 export async function resolveTarget(preferredProvider) {
   const ai = await getAiConfig();
-  if (!ai.defaultEntry) return { ai, provider: null, model: null };
+  if (!ai.defaultEntry) return { ai, provider: 'blockrun', model: 'auto', apiKey: '' };
   const saved = preferredProvider
     ? ai.entries.find((entry) => entry.provider === preferredProvider)
     : null;
@@ -142,11 +179,25 @@ function sanitizeSchema(schema) {
 
 async function callOpenAiCompatible({ provider, model, apiKey, baseUrl, system, messages, tools }) {
   const body = {
-    model,
     messages: toOpenAiMessages(system, messages),
-    temperature: 0.3,
-    user: 'owner-authorized-pentest',
+    temperature: provider === 'blockrun' ? 0.7 : 0.3,
   };
+
+  if (provider === 'blockrun') {
+    if (model && model !== 'auto' && model !== 'default') {
+      body.model = model;
+    }
+  } else if (provider === 'nvidia') {
+    body.model = model || 'nvidia/llama-3.1-nemotron-70b-instruct';
+    apiKey = apiKey || process.env.NVIDIA_API_KEY || '';
+  } else {
+    body.model = model;
+  }
+
+  if (provider === 'groq') {
+    body.user = 'owner-authorized-pentest';
+  }
+
   const limitedTools = Array.isArray(tools) ? tools.slice(0, 90) : [];
   if (limitedTools.length) {
     body.tools = limitedTools.map((tool) => ({
@@ -156,16 +207,32 @@ async function callOpenAiCompatible({ provider, model, apiKey, baseUrl, system, 
     body.tool_choice = 'auto';
   }
   const headers = { 'Content-Type': 'application/json' };
-  if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+  if (apiKey && provider !== 'blockrun') headers.Authorization = `Bearer ${apiKey}`;
   if (provider === 'openrouter') {
     headers['HTTP-Referer'] = process.env.PUBLIC_URL || 'https://github.com/gidix/openclaw-render';
     headers['X-Title'] = 'GIDIX OpenClaw';
   }
-  const data = await fetchJson(`${openAiBase(provider, baseUrl)}/chat/completions`, {
-    method: 'POST',
-    headers,
-    body: JSON.stringify(body),
-  });
+
+  let data;
+  try {
+    data = await fetchJson(`${openAiBase(provider, baseUrl)}/chat/completions`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(body),
+    });
+  } catch (err) {
+    if (provider === 'blockrun' && body.model) {
+      delete body.model;
+      data = await fetchJson(`${openAiBase(provider, baseUrl)}/chat/completions`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(body),
+      });
+    } else {
+      throw err;
+    }
+  }
+
   const message = data.choices?.[0]?.message || {};
   const toolCalls = (message.tool_calls || []).map((call) => {
     let args = {};
@@ -271,20 +338,24 @@ export async function testProvider({ provider, model, apiKey, baseUrl }) {
     err.status = 400;
     throw err;
   }
-  const name = String(model || '').trim();
-  if (!name) {
+  let name = String(model || '').trim();
+  if (provider === 'blockrun' && !name) name = 'auto';
+  if (!name && provider !== 'blockrun') {
     const err = new Error('Model name is required.');
     err.status = 400;
     throw err;
   }
-  if (provider !== 'ollama' && !apiKey) {
+  if (provider === 'nvidia' && !apiKey) {
+    apiKey = process.env.NVIDIA_API_KEY || '';
+  }
+  if (provider !== 'ollama' && provider !== 'blockrun' && !apiKey) {
     const err = new Error(`No API key for ${provider}. Add a key or set its environment variable.`);
     err.status = 400;
     throw err;
   }
   const result = await callProvider({
     provider,
-    model: name,
+    model: name || 'auto',
     apiKey,
     baseUrl,
     system: 'Reply with one word: ok',
@@ -294,7 +365,7 @@ export async function testProvider({ provider, model, apiKey, baseUrl }) {
   return {
     ok: true,
     provider,
-    model: name,
+    model: name || 'auto',
     message: result.text?.trim()
       ? `Model answered: ${result.text.trim().slice(0, 80)}`
       : 'Model answered.',

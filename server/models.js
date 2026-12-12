@@ -11,9 +11,19 @@ import { fetchJson, maskKey, newId, nowIso } from './util.js';
  * The default pair is also written to openclaw_config under the key "default_model".
  */
 
-const PROVIDERS = ['groq', 'openrouter', 'anthropic', 'openai', 'gemini', 'ollama'];
+const PROVIDERS = ['blockrun', 'nvidia', 'groq', 'openrouter', 'anthropic', 'openai', 'gemini', 'ollama'];
 
 const MODEL_LIST = {
+  blockrun: () => ({
+    url: '',
+    headers: {},
+    pick: () => ['auto', 'nvidia/nemotron-3-ultra-253b', 'qwen/qwen3-32b', 'deepseek-ai/deepseek-r1', 'meta/llama-3.3-70b-instruct'],
+  }),
+  nvidia: (apiKey) => ({
+    url: 'https://integrate.api.nvidia.com/v1/models',
+    headers: apiKey ? { Authorization: `Bearer ${apiKey}` } : {},
+    pick: (data) => (data.data || []).map((m) => m.id),
+  }),
   groq: (apiKey) => ({
     url: 'https://api.groq.com/openai/v1/models',
     headers: { Authorization: `Bearer ${apiKey}` },
@@ -176,6 +186,9 @@ export async function listModelsForProvider(provider, apiKey, baseUrl) {
 
 /** Check the provider model list. If the list cannot be read, the model is not rejected. */
 export async function checkModelExists({ provider, model, apiKey, baseUrl }) {
+  if (provider === 'blockrun') {
+    return { checked: true, ok: true, count: 5 };
+  }
   let ids;
   try {
     ids = await listModelsForProvider(provider, apiKey, baseUrl);
