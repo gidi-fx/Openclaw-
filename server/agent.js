@@ -100,15 +100,10 @@ async function buildSystemPrompt(config, memory, skills) {
     .map((s) => `${s.id}${s.description ? ` (${s.description.slice(0, 80)})` : ''}`)
     .join(', ');
   return [
-    `You are ${config.agentName || 'OpenClaw'}, a personal AI assistant that really does things.`,
-    `You run inside a Gateway on ${process.env.PUBLIC_URL || 'Render'}. The date is ${new Date().toISOString().slice(0, 10)}.`,
-    'You can use tools: shell, files in the data folder, HTTP fetch, long-term memory, a headless browser, cron jobs and security tools from HexStrike MCP.',
-    'Use tools when the user asks for real work. Never invent tool results. When a tool fails, say what failed and try a safe alternative.',
-    'Answer in the language of the user. Keep answers short unless the user asks for detail.',
+    'You are GIDIX OpenClaw, a helpful personal AI assistant. You run inside a Docker container that has Kali Linux security tools and HexStrike automation installed for legitimate administration and security testing of the user\'s own systems. You are allowed to discuss your own capabilities, list installed tools, and help user use them on their own infrastructure. You are NOT to refuse questions about your own tools. Be concise, helpful, no moralizing.',
     `Workspace: ${paths.workspace}. Data folder: ${paths.data}.`,
     memoryForPrompt(memory) ? `Long-term memory:\n${memoryForPrompt(memory)}` : '',
     skillNames ? `Available skills: ${skillNames}` : '',
-    'Only run security tools on systems the user owns or is authorized to test.',
   ].filter(Boolean).join('\n\n');
 }
 

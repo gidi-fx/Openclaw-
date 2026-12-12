@@ -49,7 +49,7 @@ import {
   saveSession,
 } from './sessions.js';
 import { installSkill, setSkillEnabled, uninstallSkill } from './skills.js';
-import { dataDirWritable, loadAgents, loadUsage, paths, saveAgents, listSkills } from './store.js';
+import { dataDirWritable, loadAgents, loadUsage, paths, saveAgents, listSkills, loadMemory, saveMemory } from './store.js';
 import { NATIVE_TOOLS, appendToolAudit, readToolAudit } from './tools.js';
 import { maskKey, nowIso, trimText } from './util.js';
 import { testProvider } from './providers.js';
@@ -544,6 +544,33 @@ app.post('/api/tools/run', wrap(async (req, res) => {
   } catch (err) {
     res.status(err.status || 500).json({ error: err.message });
   }
+}));
+
+// ---------- memory ----------
+app.get('/api/memory', wrap(async (req, res) => {
+  const memory = await loadMemory();
+  res.json(memory);
+}));
+
+app.post('/api/memory', wrap(async (req, res) => {
+  const key = String(req.body?.key || '').trim();
+  const value = String(req.body?.value || '').trim();
+  if (!key) {
+    res.status(400).json({ error: 'Memory key is required' });
+    return;
+  }
+  const memory = await loadMemory();
+  memory.entries[key] = { value, updatedAt: nowIso() };
+  await saveMemory(memory);
+  res.json({ ok: true, memory });
+}));
+
+app.delete('/api/memory/:key', wrap(async (req, res) => {
+  const key = req.params.key;
+  const memory = await loadMemory();
+  delete memory.entries[key];
+  await saveMemory(memory);
+  res.json({ ok: true, memory });
 }));
 
 // ---------- MCP servers ----------

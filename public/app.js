@@ -150,6 +150,7 @@ const PAGE_TITLES = {
   agents: 'Agents',
   skills: 'Skills',
   tools: 'Tools',
+  memory: 'Memory',
   settings: 'Settings',
 };
 
@@ -738,6 +739,59 @@ async function mountCron() {
   await load();
 }
 
+/* ============================== MEMORY ============================== */
+const pageMemory = () => `<div class="grid two">
+    <div class="card">
+      <h2>Add memory</h2>
+      <form id="memory-form">
+        <div class="field"><label>Key</label><input name="key" placeholder="user_preference" required /></div>
+        <div class="field"><label>Value</label><textarea name="value" rows="3" placeholder="Prefers concise technical answers" required></textarea></div>
+        <button class="btn primary" type="submit">Save memory</button>
+      </form>
+    </div>
+    <div class="card">
+      <h2>Long-term memory</h2>
+      <div id="memory-list" class="list"><p class="muted small">Loading…</p></div>
+    </div>
+  </div>`;
+
+async function mountMemory() {
+  const list = $('#memory-list');
+  const load = async () => {
+    try {
+      const data = await api('/api/memory');
+      const entries = Object.entries(data.entries || {});
+      list.innerHTML = entries.length ? entries.map(([k, v]) => `<div class="list-item">
+        <div class="row between"><b class="mono">${esc(k)}</b><button class="btn small danger" data-del-memory="${esc(k)}">Delete</button></div>
+        <p style="margin:6px 0">${esc(v.value)}</p>
+        <p class="muted small">Updated ${fmtTime(v.updatedAt)}</p>
+      </div>`).join('') : '<p class="muted small">No memory entries saved yet.</p>';
+
+      $$('[data-del-memory]').forEach((b) => b.addEventListener('click', async () => {
+        await api(`/api/memory/${encodeURIComponent(b.dataset.delMemory)}`, { method: 'DELETE' });
+        toast('Memory deleted.');
+        await load();
+      }));
+    } catch (err) {
+      list.innerHTML = `<div class="notice red">${esc(err.message)}</div>`;
+    }
+  };
+
+  $('#memory-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const form = e.target;
+    try {
+      await api('/api/memory', { method: 'POST', body: { key: form.key.value, value: form.value.value } });
+      form.reset();
+      toast('Memory saved.');
+      await load();
+    } catch (err) {
+      toast(err.message, true);
+    }
+  });
+  await load();
+}
+
 /* ============================== AGENTS ============================== */
 const pageAgents = () => `<div id="agents-body"><div class="empty">Loading agents…</div></div>`;
 
@@ -1053,7 +1107,7 @@ function providersPanel(cfg) {
       <form id="provider-add-form" class="stack">
         <div class="inline-fields">
           <div class="field"><label>Provider</label><select name="provider" required>${providerOptions}</select></div>
-          <div class="field"><label>Model name (required)</label><input name="model" placeholder="e.g. openai/gpt-oss-20b" required /></div>
+          <div class="field"><label>Model name (required)</label><input name="model" list="model-suggestions" placeholder="e.g. gpt-oss-20b" required /><datalist id="model-suggestions"><option value="gpt-oss-20b"></option><option value="gpt-oss-120b"></option><option value="qwen/qwen3.8-27b"></option></datalist></div>
         </div>
         <div class="inline-fields">
           <div class="field"><label>API key (optional)</label><input name="apiKey" type="password" autocomplete="off" placeholder="Uses a saved key or env var when empty" /></div>
@@ -1397,6 +1451,7 @@ const MOUNTS = {
   agents: mountAgents,
   skills: mountSkills,
   tools: mountTools,
+  memory: mountMemory,
   settings: mountSettings,
 };
 
@@ -1411,6 +1466,7 @@ const PAGES = {
   agents: pageAgents,
   skills: pageSkills,
   tools: pageTools,
+  memory: pageMemory,
   settings: pageSettings,
 };
 
@@ -1436,7 +1492,7 @@ function closeSidebar() {
   $('#sidebar-overlay')?.classList.remove('active');
 }
 
-async function render() {
+async function router() {
   const page = (location.hash.replace(/^#\/?/, '') || 'chat').split('?')[0];
   state.page = PAGES[page] ? page : 'chat';
   stopTimers();
@@ -1463,7 +1519,7 @@ async function boot() {
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') closeSidebar();
   });
-  window.addEventListener('hashchange', render);
+  window.addEventListener('hashchange', router);
   $('#modal-close')?.addEventListener('click', closeModal);
   $('#modal-run')?.addEventListener('click', runModalJob);
   $('#modal')?.addEventListener('click', (e) => {
@@ -1473,7 +1529,7 @@ async function boot() {
   showApp();
   try {
     await refreshOverview();
-    await render();
+    await router();
   } catch (err) {
     toast(err.message, true);
   }
