@@ -183,15 +183,22 @@ async function callOpenAiCompatible({ provider, model, apiKey, baseUrl, system, 
     temperature: provider === 'blockrun' ? 0.7 : 0.3,
   };
 
-  if (provider === 'blockrun') {
-    if (model && model !== 'auto' && model !== 'default') {
-      body.model = model;
-    }
-  } else if (provider === 'nvidia') {
-    body.model = model || 'nvidia/llama-3.1-nemotron-70b-instruct';
-    apiKey = apiKey || process.env.NVIDIA_API_KEY || '';
+  let modelToSend = model || 'auto';
+  if (!modelToSend || modelToSend === 'undefined') modelToSend = 'auto';
+
+  // Provider-specific fix
+  if (provider === 'blockrun' || (baseUrl && baseUrl.includes('blockrun.ai'))) {
+     if (modelToSend && modelToSend !== 'auto' && modelToSend !== 'default') {
+        body.model = modelToSend;
+     }
+  } else if (provider === 'nvidia' || (baseUrl && baseUrl.includes('nvidia.com'))) {
+     if (modelToSend === 'auto' || !modelToSend || modelToSend === 'undefined') {
+        modelToSend = 'nvidia/llama-3.1-nemotron-70b-instruct';
+     }
+     body.model = modelToSend;
+     apiKey = apiKey || process.env.NVIDIA_API_KEY || '';
   } else {
-    body.model = model;
+     body.model = modelToSend;
   }
 
   if (provider === 'groq') {
