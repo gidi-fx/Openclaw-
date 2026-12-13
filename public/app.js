@@ -221,6 +221,12 @@ async function loadChat() {
     const modelSelect = $('#model-select');
     if (modelSelect) {
       const presets = [
+        { value: 'rewind/Qwen 3 30B', label: '[FREE] Rewind.ai · Qwen 3 30B' },
+        { value: 'rewind/Qwen3 Coder 30B', label: '[FREE] Rewind.ai · Qwen3 Coder 30B' },
+        { value: 'rewind/DeepSeek V4 Flash', label: '[FREE] Rewind.ai · DeepSeek V4 Flash' },
+        { value: 'rewind/Ministral 8B', label: '[FREE] Rewind.ai · Ministral 8B' },
+        { value: 'rewind/Hermes 3 405B Instruct (free)', label: '[FREE] Rewind.ai · Hermes 3 405B' },
+        { value: 'rewind/Hermes 4 405B', label: '[FREE] Rewind.ai · Hermes 4 405B' },
         { value: 'blockrun/auto', label: '[FREE NO KEY] BlockRun Auto (Nemotron) - for hacking' },
         { value: 'nvidia/llama-3.1-nemotron-70b-instruct', label: '[FREE] Nvidia Nemotron 70B - for hacking' },
         { value: 'groq/qwen/qwen3-32b', label: '[FREE] Groq Qwen 32B - for hacking' },
@@ -394,8 +400,8 @@ async function mountOverview() {
           <h2>Providers</h2>
           <div class="status-list">
             ${providers.providers.map((p) => `<div class="row between">
-              <div><b>${esc(p.label)}</b><div class="muted small">${esc(p.model || (p.id === 'blockrun' ? 'auto' : 'no model added'))}${p.source === 'env' ? ' · env key' : ''}</div></div>
-              ${p.id === 'blockrun' ? '<span class="badge green">FREE NO KEY - Auto</span>' : p.id === 'nvidia' ? '<span class="badge green">FREE - Nemotron</span>' : p.configured ? '<span class="badge green">ready</span>' : '<span class="badge">no key</span>'}
+              <div><b>${esc(p.label)}</b><div class="muted small">${esc(p.model || (p.id === 'blockrun' ? 'auto' : p.id === 'rewind' ? 'Qwen 3 30B' : 'no model added'))}${p.source === 'env' ? ' · env key' : ''}</div></div>
+              ${p.id === 'blockrun' ? '<span class="badge green">FREE NO KEY - Auto</span>' : p.id === 'nvidia' ? '<span class="badge green">FREE - Nemotron</span>' : p.id === 'rewind' ? '<span class="badge green">FREE</span>' : p.id === 'groq' ? '<span class="badge green">FREE</span>' : p.configured ? '<span class="badge green">ready</span>' : '<span class="badge">no key</span>'}
             </div>`).join('')}
           </div>
           <a class="btn small" href="#/settings" style="margin-top:12px">Manage providers</a>
@@ -1140,7 +1146,7 @@ function providersPanel(cfg) {
         <tbody>${entries.map((m) => `<tr>
           <td>${esc(meta[m.provider]?.label || m.provider)}</td>
           <td class="mono small">${esc(m.model)}${m.displayName ? `<div class="muted small">${esc(m.displayName)}</div>` : ''}</td>
-          <td>${m.provider === 'blockrun' ? '<span class="badge green">FREE NO KEY - Auto</span>' : m.provider === 'nvidia' ? '<span class="badge green">FREE - Nemotron</span>' : m.hasKey ? '<span class="badge green">key ready</span>' : '<span class="badge">no key</span>'}</td>
+          <td>${m.provider === 'blockrun' ? '<span class="badge green">FREE NO KEY - Auto</span>' : m.provider === 'nvidia' ? '<span class="badge green">FREE - Nemotron</span>' : m.provider === 'rewind' ? '<span class="badge green">FREE</span>' : m.provider === 'groq' ? '<span class="badge green">FREE</span>' : m.hasKey ? '<span class="badge green">key ready</span>' : '<span class="badge">no key</span>'}</td>
           <td>${m.isDefault ? '<span class="badge green">default</span>' : '<span class="muted small">—</span>'}</td>
           <td><div class="row" style="gap:6px">
             ${m.isDefault ? '' : `<button class="btn small" data-make-default="${esc(m.id)}">Set Default</button>`}

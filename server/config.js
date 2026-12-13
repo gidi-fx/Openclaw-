@@ -8,6 +8,7 @@ function envName(provider) {
   return {
     blockrun: '',
     nvidia: 'NVIDIA_API_KEY',
+    rewind: '',
     anthropic: 'ANTHROPIC_API_KEY',
     openai: 'OPENAI_API_KEY',
     gemini: 'GEMINI_API_KEY',
@@ -17,7 +18,7 @@ function envName(provider) {
   }[provider];
 }
 
-export const PROVIDER_IDS = ['blockrun', 'nvidia', 'groq', 'openrouter', 'anthropic', 'openai', 'gemini', 'ollama'];
+export const PROVIDER_IDS = ['blockrun', 'nvidia', 'rewind', 'groq', 'openrouter', 'anthropic', 'openai', 'gemini', 'ollama'];
 
 // Provider metadata for UI and configuration
 export const PROVIDER_META = {
@@ -32,6 +33,12 @@ export const PROVIDER_META = {
     keyEnv: 'NVIDIA_API_KEY',
     hint: 'Free build tier. Nemotron models allow security testing.',
     url: 'https://build.nvidia.com',
+  },
+  rewind: {
+    label: 'Rewind.ai - FREE',
+    keyEnv: '',
+    hint: 'Free, no API key needed. Qwen, DeepSeek, Ministral, Hermes open models.',
+    url: 'https://api.rewind.ai',
   },
   groq: {
     label: 'Groq',
@@ -140,11 +147,11 @@ export async function getAiConfig() {
     const savedBaseUrl = saved.baseUrl || (id === 'ollama' ? process.env.OLLAMA_BASE_URL || '' : '');
     const baseUrl = savedBaseUrl || (id === 'ollama' ? OLLAMA_DEFAULT_URL : '');
     providers[id] = {
-      apiKey,
+      apiKey: id === 'rewind' ? 'free' : apiKey,
       baseUrl,
-      model: entry?.model || (id === 'blockrun' ? 'auto' : ''),
-      configured: id === 'blockrun' ? true : id === 'ollama' ? Boolean(savedBaseUrl) : Boolean(apiKey),
-      source: id === 'blockrun' ? 'free' : saved.apiKey ? 'config' : envKey ? 'env' : savedBaseUrl ? 'config' : 'none',
+      model: entry?.model || (id === 'blockrun' ? 'auto' : id === 'rewind' ? 'Qwen 3 30B' : ''),
+      configured: id === 'blockrun' || id === 'rewind' ? true : id === 'ollama' ? Boolean(savedBaseUrl) : Boolean(apiKey),
+      source: id === 'blockrun' || id === 'rewind' ? 'free' : saved.apiKey ? 'config' : envKey ? 'env' : savedBaseUrl ? 'config' : 'none',
     };
   }
   return {

@@ -19,6 +19,7 @@ export const BLOCKRUN_FREE_MODELS = [
 ];
 
 export const GROQ_BASE = 'https://api.groq.com/openai/v1';
+export const REWIND_BASE = 'https://api.rewind.ai/api/v1';
 
 export function pickProviderAndModel(userMsg) {
   const q = (userMsg || '').toLowerCase();
@@ -39,6 +40,8 @@ function openAiBase(provider, baseUrl) {
       return NVIDIA_BASE;
     case 'blockrun':
       return BLOCKRUN_BASE;
+    case 'rewind':
+      return REWIND_BASE;
     case 'openai':
       return 'https://api.openai.com/v1';
     case 'openrouter':
@@ -184,13 +187,26 @@ async function callOpenAiCompatible({ provider, model, apiKey, baseUrl, system, 
   };
 
   let modelToSend = model || 'auto';
-  if (!modelToSend || modelToSend === 'undefined') modelToSend = 'auto';
+  if (!modelToSend || modelToSend === 'undefined' || modelToSend === undefined) {
+    modelToSend = provider === 'rewind' ? 'Qwen 3 30B' : 'auto';
+  }
 
   // Provider-specific fix
   if (provider === 'blockrun' || (baseUrl && baseUrl.includes('blockrun.ai'))) {
      if (modelToSend && modelToSend !== 'auto' && modelToSend !== 'default') {
         body.model = modelToSend;
      }
+  } else if (provider === 'rewind' || (baseUrl && baseUrl.includes('rewind.ai'))) {
+     const map = {
+       'Qwen 3 30B': 'qwen-3-30b',
+       'Qwen3 Coder 30B': 'qwen3-coder-30b',
+       'DeepSeek V4 Flash': 'deepseek-v4-flash',
+       'Ministral 8B': 'ministral-8b',
+       'Hermes 3 405B Instruct (free)': 'nous-hermes-3-405b',
+       'Hermes 4 405B': 'hermes-4-405b',
+       'Nous: Hermes 3 405B Instruct (free)': 'nous-hermes-3-405b'
+     };
+     body.model = map[modelToSend] || modelToSend;
   } else if (provider === 'nvidia' || (baseUrl && baseUrl.includes('nvidia.com'))) {
      if (modelToSend === 'auto' || !modelToSend || modelToSend === 'undefined') {
         modelToSend = 'nvidia/llama-3.1-nemotron-70b-instruct';
@@ -214,7 +230,7 @@ async function callOpenAiCompatible({ provider, model, apiKey, baseUrl, system, 
     body.tool_choice = 'auto';
   }
   const headers = { 'Content-Type': 'application/json' };
-  if (apiKey && provider !== 'blockrun') headers.Authorization = `Bearer ${apiKey}`;
+  if (apiKey && provider !== 'blockrun' && provider !== 'rewind') headers.Authorization = `Bearer ${apiKey}`;
   if (provider === 'openrouter') {
     headers['HTTP-Referer'] = process.env.PUBLIC_URL || 'https://github.com/gidix/openclaw-render';
     headers['X-Title'] = 'GIDIX OpenClaw';
