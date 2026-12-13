@@ -221,13 +221,12 @@ async function loadChat() {
     const modelSelect = $('#model-select');
     if (modelSelect) {
       const presets = [
-        { value: 'rewind/Qwen 3 30B', label: '[FREE] Rewind.ai · Qwen 3 30B' },
-        { value: 'rewind/Qwen3 Coder 30B', label: '[FREE] Rewind.ai · Qwen3 Coder 30B' },
-        { value: 'rewind/DeepSeek V4 Flash', label: '[FREE] Rewind.ai · DeepSeek V4 Flash' },
-        { value: 'rewind/Ministral 8B', label: '[FREE] Rewind.ai · Ministral 8B' },
-        { value: 'rewind/Hermes 3 405B Instruct (free)', label: '[FREE] Rewind.ai · Hermes 3 405B' },
-        { value: 'rewind/Hermes 4 405B', label: '[FREE] Rewind.ai · Hermes 4 405B' },
-        { value: 'blockrun/auto', label: '[FREE NO KEY] BlockRun Auto (Nemotron) - for hacking' },
+        { value: 'blockrun/auto', label: '[FREE NO KEY] BlockRun (Free Auto)' },
+        { value: 'rewind/qwen-3-30b', label: '[FREE] Rewind.ai - Qwen 3 30B' },
+        { value: 'rewind/qwen3-coder-30b', label: '[FREE] Rewind.ai - Qwen3 Coder 30B' },
+        { value: 'rewind/deepseek-v4-flash', label: '[FREE] Rewind.ai - DeepSeek V4 Flash' },
+        { value: 'rewind/ministral-8b', label: '[FREE] Rewind.ai - Ministral 8B' },
+        { value: 'rewind/hermes-4-405b', label: '[FREE] Rewind.ai - Hermes 4 405B' },
         { value: 'nvidia/llama-3.1-nemotron-70b-instruct', label: '[FREE] Nvidia Nemotron 70B - for hacking' },
         { value: 'groq/qwen/qwen3-32b', label: '[FREE] Groq Qwen 32B - for hacking' },
         { value: 'groq/openai/gpt-oss-20b', label: '[FREE] Groq GPT-OSS 20B' },
@@ -400,8 +399,8 @@ async function mountOverview() {
           <h2>Providers</h2>
           <div class="status-list">
             ${providers.providers.map((p) => `<div class="row between">
-              <div><b>${esc(p.label)}</b><div class="muted small">${esc(p.model || (p.id === 'blockrun' ? 'auto' : p.id === 'rewind' ? 'Qwen 3 30B' : 'no model added'))}${p.source === 'env' ? ' · env key' : ''}</div></div>
-              ${p.id === 'blockrun' ? '<span class="badge green">FREE NO KEY - Auto</span>' : p.id === 'nvidia' ? '<span class="badge green">FREE - Nemotron</span>' : p.id === 'rewind' ? '<span class="badge green">FREE</span>' : p.id === 'groq' ? '<span class="badge green">FREE</span>' : p.configured ? '<span class="badge green">ready</span>' : '<span class="badge">no key</span>'}
+              <div><b>${esc(p.label)}</b><div class="muted small">${esc(p.model || (p.id === 'blockrun' ? 'auto' : p.id === 'rewind' ? 'qwen-3-30b' : 'no model added'))}${p.source === 'env' ? ' · env key' : ''}</div></div>
+              ${p.id === 'blockrun' ? '<span class="badge green">FREE NO KEY - Auto</span>' : p.id === 'nvidia' ? '<span class="badge green">FREE - Nemotron</span>' : p.id === 'rewind' ? '<span class="badge green">FREE - Rewind</span>' : p.id === 'groq' ? '<span class="badge green">FREE</span>' : p.configured ? '<span class="badge green">ready</span>' : '<span class="badge">no key</span>'}
             </div>`).join('')}
           </div>
           <a class="btn small" href="#/settings" style="margin-top:12px">Manage providers</a>
@@ -1110,8 +1109,9 @@ const pageSettings = () => `<div id="settings-body"><div class="empty">Loading s
 function providersPanel(cfg) {
   const entries = cfg.models || [];
   const meta = cfg.meta || {};
+  // Free providers stay separate: BlockRun (Free Auto) and Rewind.ai - FREE.
   const providerOptions = Object.entries(meta)
-    .map(([id, item]) => `<option value="${esc(id)}">${esc(item.label)}</option>`).join('');
+    .map(([id, item]) => `<label class="row" style="gap:8px;margin:5px 0;font-weight:400"><input type="radio" name="provider" value="${esc(id)}" ${id === 'blockrun' ? 'checked' : ''} style="width:auto" /><span>${esc(item.label)}</span></label>`).join('');
   const defaultId = entries.find((entry) => entry.isDefault)?.id || entries[0]?.id || '';
   return `<div class="stack">
     ${entries.length ? '' : '<div class="notice" id="no-model-banner"><b>No AI model configured - Add one in Settings &gt; AI Providers</b></div>'}
@@ -1123,8 +1123,8 @@ function providersPanel(cfg) {
       <p class="muted small" style="margin:0 0 14px">No model name is built in. Pick a provider, type the exact model id, then test it before you save. Keys stay in the backend and are never shown again.</p>
       <form id="provider-add-form" class="stack">
         <div class="inline-fields">
-          <div class="field"><label>Provider</label><select name="provider" required>${providerOptions}</select></div>
-          <div class="field"><label>Model name</label><input name="model" list="model-suggestions" placeholder="e.g. auto, nemotron-70b, gpt-oss-20b" /><datalist id="model-suggestions"><option value="auto">BlockRun Auto (Free)</option><option value="nvidia/llama-3.1-nemotron-70b-instruct">Nvidia Nemotron 70B</option><option value="nvidia/nemotron-3-ultra-253b">Nemotron 3 Ultra 253B</option><option value="qwen/qwen3-32b">Groq Qwen 32B</option><option value="openai/gpt-oss-20b">Groq GPT-OSS 20B</option><option value="openai/gpt-oss-120b">Groq GPT-OSS 120B</option></datalist></div>
+          <div class="field"><label>Provider</label><div class="provider-radios">${providerOptions}</div></div>
+          <div class="field"><label>Model name</label><input name="model" list="model-suggestions" placeholder="e.g. auto, nemotron-70b, gpt-oss-20b" /><datalist id="model-suggestions"><option value="auto">BlockRun Auto (Free)</option><option value="qwen-3-30b">Rewind Qwen 3 30B</option><option value="qwen3-coder-30b">Rewind Qwen3 Coder 30B</option><option value="deepseek-v4-flash">Rewind DeepSeek V4 Flash</option><option value="ministral-8b">Rewind Ministral 8B</option><option value="hermes-4-405b">Rewind Hermes 4 405B</option><option value="nvidia/llama-3.1-nemotron-70b-instruct">Nvidia Nemotron 70B</option><option value="nvidia/nemotron-3-ultra-253b">Nemotron 3 Ultra 253B</option><option value="qwen/qwen3-32b">Groq Qwen 32B</option><option value="openai/gpt-oss-20b">Groq GPT-OSS 20B</option><option value="openai/gpt-oss-120b">Groq GPT-OSS 120B</option></datalist></div>
         </div>
         <div class="inline-fields">
           <div class="field"><label>API key (optional)</label><input name="apiKey" type="password" autocomplete="off" placeholder="Uses a saved key or env var when empty" /></div>
@@ -1336,18 +1336,19 @@ function bindProvidersForm(cfg) {
     };
   };
   const setResult = (html) => { if (result) result.innerHTML = html; };
-  const providerSelect = form?.querySelector('[name="provider"]');
+  const selectedProvider = () => form?.querySelector('[name="provider"]:checked')?.value || '';
   const toggleOllama = () => {
     const box = $('[data-ollama-only]');
-    if (box) box.style.display = providerSelect?.value === 'ollama' ? '' : 'none';
+    if (box) box.style.display = selectedProvider() === 'ollama' ? '' : 'none';
   };
-  providerSelect?.addEventListener('change', toggleOllama);
+  form?.querySelectorAll('[name="provider"]').forEach((input) => input.addEventListener('change', toggleOllama));
   toggleOllama();
 
   $('#provider-test')?.addEventListener('click', async (event) => {
     const button = event.currentTarget;
     const body = payload();
     if (body.provider === 'blockrun' && !body.model) body.model = 'auto';
+    if (body.provider === 'rewind' && !body.model) body.model = 'qwen-3-30b';
     if (!body.model) {
       setResult('<span style="color:var(--red)">Type a model name first.</span>');
       return;
@@ -1368,6 +1369,7 @@ function bindProvidersForm(cfg) {
     e.preventDefault();
     const body = payload();
     if (body.provider === 'blockrun' && !body.model) body.model = 'auto';
+    if (body.provider === 'rewind' && !body.model) body.model = 'qwen-3-30b';
     if (!body.model) {
       setResult('<span style="color:var(--red)">Model name is required.</span>');
       return;

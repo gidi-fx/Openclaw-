@@ -90,42 +90,10 @@ export async function callNvidia(messages, model = 'nvidia/llama-3.1-nemotron-70
   return res.json();
 }
 
-export const BLOCKRUN_BASE = 'https://blockrun.ai/api/v1';
-export const BLOCKRUN_FREE_MODELS = [
-  'nvidia/nemotron-3-ultra-253b',
-  'qwen/qwen3-32b',
-  'deepseek-ai/deepseek-r1',
-  'meta/llama-3.3-70b-instruct',
-];
-
-export function callBlockRun(messages) {
-  // No api key needed, no model writing needed - BlockRun auto routes
-  return fetch(`${BLOCKRUN_BASE}/chat/completions`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      // Don't force model - let BlockRun pick free available for hacking
-      messages,
-      max_tokens: 2000,
-      temperature: 0.7,
-    }),
-  });
-}
-
+// Provider routing lives in providers.js. Blocks here only name their own base URL:
+// blockrun -> https://blockrun.ai/api/v1, rewind -> https://api.rewind.ai/api/v1.
+// The rewind provider keeps its own base URL. It is never rewritten to BlockRun.
 export const GROQ_BASE = 'https://api.groq.com/openai/v1';
-
-export function pickProviderAndModel(userMsg) {
-  const q = (userMsg || '').toLowerCase();
-  const isHacking = /(nmap|port|scan|pentest|nikto|gobuster|sqlmap|kali|hexstrike|exploit|vuln)/i.test(q);
-
-  if (isHacking) {
-    // Priority 1: BlockRun - free, no key, allows hacking
-    // Priority 2: Nvidia Nemotron - allows hacking
-    return { provider: 'blockrun', model: 'nvidia/nemotron-3-ultra-253b', base: BLOCKRUN_BASE, key: 'none' };
-  } else {
-    return { provider: 'groq', model: 'qwen/qwen3-32b', base: GROQ_BASE, key: process.env.GROQ_API_KEY || '' };
-  }
-}
 
 const app = express();
 app.set('trust proxy', 1);
@@ -389,7 +357,8 @@ async function providerInput(body) {
   if (provider === 'nvidia' && !apiKey) {
     apiKey = process.env.NVIDIA_API_KEY || '';
   }
-  const baseUrl = provider === 'ollama'
+  // Ollama and Rewind may carry their own base URL. Rewind is never pointed at BlockRun.
+  const baseUrl = provider === 'ollama' || provider === 'rewind'
     ? String(body.baseUrl || '').trim() || ai.providers[provider]?.baseUrl
     : '';
   if (provider !== 'ollama' && provider !== 'blockrun' && provider !== 'rewind' && !apiKey) {

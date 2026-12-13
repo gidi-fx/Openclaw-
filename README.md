@@ -34,8 +34,8 @@ Without a key or model the gateway does **not** crash and does **not** exit:
 
 | Provider | Key | Note |
 | --- | --- | --- |
-| BlockRun | none | 9 free open models. Writes `auto` when you do not name one. |
-| Rewind.ai | none | Rewind's own API answers with a Cloudflare browser check, so this provider runs on the BlockRun free pool. |
+| BlockRun (Free Auto) | none | Free open models, read live from BlockRun. Writes `auto` when you do not name one. |
+| Rewind.ai - FREE | optional | A separate provider. It calls `https://api.rewind.ai/api/v1` directly, never BlockRun. Default model: `qwen-3-30b`. |
 | NVIDIA NIM | `NVIDIA_API_KEY` | Free build tier. A real model id is required. |
 
 A Cloudflare browser check cannot be passed from a server, and no header fixes it. The app now says so in plain words when a host blocks a request.
@@ -67,7 +67,7 @@ A Cloudflare browser check cannot be passed from a server, and no header fixes i
 
 Settings → AI Providers has three parts:
 
-1. **Add AI Provider**: provider dropdown, model name (required, any id the provider lists), API key (optional, password field), display name, then **Test Key & Model** and **Save**.
+1. **Add AI Provider**: provider radio list, model name (required, any id the provider lists), API key (optional, password field), display name, then **Test Key & Model** and **Save**. BlockRun and Rewind.ai are two separate entries.
 2. **Saved Providers**: table with Provider | Model | Status | Default? | Actions (Set Default, Delete). You can save many models for the same provider.
 3. **Default Model**: dropdown over all saved provider + model pairs.
 
@@ -81,8 +81,8 @@ When the list is empty the page shows the banner **No AI model configured - Add 
 | OpenAI | `OPENAI_API_KEY` |
 | Google Gemini | `GEMINI_API_KEY` |
 | Ollama | `OLLAMA_BASE_URL` |
-| BlockRun | no key (free models) |
-| Rewind.ai | no key (runs on BlockRun free models) |
+| BlockRun (Free Auto) | no key (free models) |
+| Rewind.ai - FREE | optional key (direct `api.rewind.ai`) |
 | NVIDIA NIM | `NVIDIA_API_KEY` |
 
 - **Test** reads the provider model list, then sends one tiny chat request. A model that is not in the list gets a clear error with similar ids, not a 404 later in chat.

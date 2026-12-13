@@ -1,4 +1,4 @@
-import { defaultEntry, listModelEntries, publicModelEntry } from './models.js';
+import { REWIND_DEFAULT_MODEL, defaultEntry, listModelEntries, publicModelEntry } from './models.js';
 import { loadAgents, loadDoc, saveBotTokens, saveDoc } from './store.js';
 import { maskKey } from './util.js';
 
@@ -23,7 +23,7 @@ export const PROVIDER_META = {
   blockrun: {
     label: 'BlockRun (Free Auto)',
     keyEnv: '',
-    hint: 'Free, no API key needed. Auto-routes to uncensored models (Nemotron/Qwen/DeepSeek).',
+    hint: 'Free, no API key needed. Reads the live free model list and picks one when the model is "auto".',
     url: 'https://blockrun.ai',
   },
   nvidia: {
@@ -33,10 +33,10 @@ export const PROVIDER_META = {
     url: 'https://build.nvidia.com',
   },
   rewind: {
-    label: 'Rewind.ai - FREE (via BlockRun)',
+    label: 'Rewind.ai - FREE',
     keyEnv: '',
-    hint: 'Rewind.ai blocks servers with a Cloudflare check, so this uses the free BlockRun models. No key needed.',
-    url: 'https://blockrun.ai',
+    hint: 'Calls api.rewind.ai directly. It is browser based and may need a bypass. No key needed.',
+    url: 'https://rewind.ai',
   },
   groq: {
     label: 'Groq',
@@ -145,9 +145,9 @@ export async function getAiConfig() {
     const savedBaseUrl = saved.baseUrl || (id === 'ollama' ? process.env.OLLAMA_BASE_URL || '' : '');
     const baseUrl = savedBaseUrl || (id === 'ollama' ? OLLAMA_DEFAULT_URL : '');
     providers[id] = {
-      apiKey: id === 'rewind' ? 'free' : apiKey,
+      apiKey,
       baseUrl,
-      model: entry?.model || (id === 'blockrun' ? 'auto' : id === 'rewind' ? 'Qwen 3 30B' : ''),
+      model: entry?.model || (id === 'blockrun' ? 'auto' : id === 'rewind' ? REWIND_DEFAULT_MODEL : ''),
       configured: id === 'blockrun' || id === 'rewind' ? true : id === 'ollama' ? Boolean(savedBaseUrl) : Boolean(apiKey),
       source: id === 'blockrun' || id === 'rewind' ? 'free' : saved.apiKey ? 'config' : envKey ? 'env' : savedBaseUrl ? 'config' : 'none',
     };

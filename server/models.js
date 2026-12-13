@@ -19,10 +19,27 @@ const blockrunList = () => ({
   pick: (data) => (data.data || []).map((m) => m.id),
 });
 
+/** Rewind.ai is a separate, direct provider. These are its own model ids. */
+export const REWIND_DEFAULT_MODEL = 'qwen-3-30b';
+export const REWIND_MODEL_IDS = [
+  'qwen-3-30b',
+  'qwen3-coder-30b',
+  'deepseek-v4-flash',
+  'ministral-8b',
+  'hermes-4-405b',
+];
+
+export const REWIND_BASE = 'https://api.rewind.ai/api/v1';
+
 const MODEL_LIST = {
   blockrun: blockrunList,
-  // Rewind's own API blocks servers with Cloudflare, so it runs on the free BlockRun pool.
-  rewind: blockrunList,
+  // Rewind has its own endpoint. If Cloudflare blocks the list, the known ids are used.
+  rewind: () => ({
+    url: `${REWIND_BASE}/models`,
+    headers: {},
+    pick: (data) => (data.data || []).map((m) => m.id),
+    fallback: REWIND_MODEL_IDS,
+  }),
   nvidia: (apiKey) => ({
     url: 'https://integrate.api.nvidia.com/v1/models',
     headers: apiKey ? { Authorization: `Bearer ${apiKey}` } : {},
@@ -184,15 +201,25 @@ export async function setDefaultModelEntry(id) {
 export async function listModelsForProvider(provider, apiKey, baseUrl) {
   const spec = MODEL_LIST[provider]?.(apiKey, baseUrl);
   if (!spec) throw new Error(`Unknown provider "${provider}".`);
-  const data = await fetchJson(spec.url, { headers: spec.headers }, 20000);
+  let data;
+  try {
+    data = await fetchJson(spec.url, { headers: spec.headers }, 20000);
+  } catch (err) {
+    if (spec.fallback) {
+      console.warn(`[models] ${provider} model list blocked (${err.message}). Using the known ${provider} ids.`);
+      return [...spec.fallback];
+    }
+    throw err;
+  }
   return spec.pick(data);
 }
 
 /** Check the provider model list. If the list cannot be read, the model is not rejected. */
 export async function checkModelExists({ provider, model, apiKey, baseUrl }) {
   // The free pool picks a live model when the name is "auto", so there is nothing to check.
-  if ((provider === 'blockrun' || provider === 'rewind') && ['auto', 'default'].includes(String(model || '').toLowerCase())) {
-    return { checked: false, ok: true, warning: `${provider} picks a free model at request time.` };
+  if (['auto', 'default'].includes(String(model || '').toLowerCase())) {
+    if (provider === 'blockrun') return { checked: false, ok: true, warning: 'BlockRun picks a free model at request time.' };
+    if (provider === 'rewind') return { checked: false, ok: true, warning: `Rewind.ai uses ${REWIND_DEFAULT_MODEL} when the model is "auto".` };
   }
   let ids;
   try {

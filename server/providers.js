@@ -1,4 +1,5 @@
 import { PROVIDER_IDS, getAiConfig } from './config.js';
+import { REWIND_BASE, REWIND_DEFAULT_MODEL } from './models.js';
 import { fetchJson } from './util.js';
 
 export const NVIDIA_BASE = 'https://integrate.api.nvidia.com/v1';
@@ -19,7 +20,7 @@ export const BLOCKRUN_FREE_MODELS = [
 ];
 
 export const GROQ_BASE = 'https://api.groq.com/openai/v1';
-export const REWIND_BASE = 'https://api.rewind.ai/api/v1';
+export { REWIND_BASE };
 
 let freeCache = { at: 0, ids: [] };
 
@@ -62,8 +63,8 @@ function openAiBase(provider, baseUrl) {
     case 'blockrun':
       return BLOCKRUN_BASE;
     case 'rewind':
-      // api.rewind.ai answers with a Cloudflare browser check, so this provider runs on BlockRun.
-      return BLOCKRUN_BASE;
+      // Rewind.ai is its own provider. Use its saved base URL, else the direct API.
+      return (baseUrl || REWIND_BASE).replace(/\/$/, '');
     case 'openai':
       return 'https://api.openai.com/v1';
     case 'openrouter':
@@ -208,8 +209,11 @@ async function callOpenAiCompatible({ provider, model, apiKey, baseUrl, system, 
     temperature: provider === 'blockrun' ? 0.7 : 0.3,
   };
 
-  if (provider === 'blockrun' || provider === 'rewind') {
+  if (provider === 'blockrun') {
     body.model = await resolveFreeModel(model);
+  } else if (provider === 'rewind') {
+    const name = String(model || '').trim();
+    body.model = !name || name === 'auto' || name === 'default' ? REWIND_DEFAULT_MODEL : name;
   } else if (provider === 'nvidia') {
     if (!model || model === 'auto' || model === 'default') {
       const err = new Error('NVIDIA NIM needs a model id. Copy one from build.nvidia.com and save it.');
@@ -235,7 +239,8 @@ async function callOpenAiCompatible({ provider, model, apiKey, baseUrl, system, 
     body.tool_choice = 'auto';
   }
   const headers = { 'Content-Type': 'application/json' };
-  if (apiKey && provider !== 'blockrun' && provider !== 'rewind') headers.Authorization = `Bearer ${apiKey}`;
+  // BlockRun takes no key. Rewind takes a key only when the user saved one.
+  if (apiKey && provider !== 'blockrun') headers.Authorization = `Bearer ${apiKey}`;
   if (provider === 'openrouter') {
     headers['HTTP-Referer'] = process.env.PUBLIC_URL || 'https://github.com/gidix/openclaw-render';
     headers['X-Title'] = 'GIDIX OpenClaw';
@@ -356,6 +361,7 @@ export async function testProvider({ provider, model, apiKey, baseUrl }) {
   }
   let name = String(model || '').trim();
   if (provider === 'blockrun' && !name) name = 'auto';
+  if (provider === 'rewind' && (!name || name === 'auto' || name === 'default')) name = REWIND_DEFAULT_MODEL;
   if (!name && provider !== 'blockrun') {
     const err = new Error('Model name is required.');
     err.status = 400;
@@ -364,7 +370,7 @@ export async function testProvider({ provider, model, apiKey, baseUrl }) {
   if (provider === 'nvidia' && !apiKey) {
     apiKey = process.env.NVIDIA_API_KEY || '';
   }
-  if (provider !== 'ollama' && provider !== 'blockrun' && !apiKey) {
+  if (provider !== 'ollama' && provider !== 'blockrun' && provider !== 'rewind' && !apiKey) {
     const err = new Error(`No API key for ${provider}. Add a key or set its environment variable.`);
     err.status = 400;
     throw err;
