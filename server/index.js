@@ -392,7 +392,7 @@ async function providerInput(body) {
   const baseUrl = provider === 'ollama'
     ? String(body.baseUrl || '').trim() || ai.providers[provider]?.baseUrl
     : '';
-  if (provider !== 'ollama' && provider !== 'blockrun' && !apiKey) {
+  if (provider !== 'ollama' && provider !== 'blockrun' && provider !== 'rewind' && !apiKey) {
     const err = new Error(`Add an API key for ${PROVIDER_META[provider]?.label || provider}, or set ${PROVIDER_META[provider]?.keyEnv}.`);
     err.status = 400;
     throw err;

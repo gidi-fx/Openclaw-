@@ -48,9 +48,35 @@ export async function writeJson(file, value) {
   await fs.rename(tmp, file);
 }
 
+/** Browser-like headers. Some hosts reject the default Node user agent. */
+const BROWSER_HEADERS = {
+  'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+  Accept: 'application/json, text/plain, */*',
+  'Accept-Language': 'en-US,en;q=0.9',
+};
+
+/** True when the answer is a Cloudflare browser check, not API data. */
+function isCloudflareChallenge(text) {
+  const s = String(text || '').slice(0, 6000).toLowerCase();
+  return s.includes('just a moment')
+    || s.includes('challenges.cloudflare')
+    || s.includes('cf-chl')
+    || s.includes('enable javascript and cookies to continue')
+    || s.includes('attention required! | cloudflare');
+}
+
+function hostOf(url) {
+  try {
+    return new URL(url).host;
+  } catch {
+    return String(url);
+  }
+}
+
 export async function fetchJson(url, options = {}, timeoutMs = 120000) {
   const res = await fetch(url, {
     ...options,
+    headers: { ...BROWSER_HEADERS, ...(options.headers || {}) },
     signal: options.signal ?? AbortSignal.timeout(timeoutMs),
   });
   const text = await res.text();
@@ -61,8 +87,16 @@ export async function fetchJson(url, options = {}, timeoutMs = 120000) {
     body = text;
   }
   if (!res.ok) {
+    const host = hostOf(url);
+    if (isCloudflareChallenge(text)) {
+      const err = new Error(`${host} blocked the request with a Cloudflare browser check (HTTP ${res.status}). No header can pass it. Use a provider that accepts server calls: BlockRun (free, no key), OpenRouter or Groq.`);
+      err.status = 403;
+      err.code = 'CLOUDFLARE_CHALLENGE';
+      err.host = host;
+      throw err;
+    }
     const detail = typeof body === 'string' ? body.slice(0, 500) : JSON.stringify(body).slice(0, 500);
-    const err = new Error(`HTTP ${res.status} from provider: ${detail}`);
+    const err = new Error(`HTTP ${res.status} from ${host}: ${detail}`);
     err.status = res.status;
     throw err;
   }

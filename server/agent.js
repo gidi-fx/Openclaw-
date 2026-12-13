@@ -1,5 +1,5 @@
 import { getAiConfig, loadConfig, PROVIDER_META, PROVIDER_IDS } from './config.js';
-import { callProvider, pickProviderAndModel, resolveTarget, splitModelSpec } from './providers.js';
+import { callProvider, resolveTarget, splitModelSpec } from './providers.js';
 import { MAIN_SESSION, getSession, saveSession } from './sessions.js';
 import { listSkills, loadAgents, loadMemory, loadUsage, paths, saveUsage } from './store.js';
 import { appendToolAudit, memoryForPrompt, NATIVE_TOOLS, runTool, toolTraceEntry } from './tools.js';
@@ -238,34 +238,15 @@ export async function runAgent({ text, sessionId = MAIN_SESSION, channel = 'webc
       if (agentConfig?.model) fresh.model = agentConfig.model;
     }
 
-    const q = String(text || '').toLowerCase();
-    const isHacking = /(nmap|port|scan|pentest|nikto|gobuster|sqlmap|kali|hexstrike|exploit|vuln)/i.test(q);
-
     let target = null;
-    if (isHacking) {
-      // Hacking query: Groq blocks port scans/pentesting, route to BlockRun or Nvidia (allow hack)
-      if (fresh.model && (fresh.model.startsWith('nvidia') || fresh.model.startsWith('blockrun'))) {
-        target = splitModelSpec(fresh.model, ai);
-      } else {
-        target = { provider: 'blockrun', model: 'nvidia/nemotron-3-ultra-253b' };
-      }
-    } else if (fresh.model && fresh.model !== 'auto' && fresh.model !== 'default') {
-      const split = splitModelSpec(fresh.model, ai);
-      if (split && (split.provider === 'blockrun' || ai.providers[split.provider]?.configured)) {
-        target = split;
-      }
+    if (fresh.model && fresh.model !== 'auto' && fresh.model !== 'default') {
+      target = splitModelSpec(fresh.model, ai);
     }
-
-    if (!target) {
-      const routed = pickProviderAndModel(text);
-      if (routed.provider === 'groq' && (ai.providers.groq?.configured || process.env.GROQ_API_KEY)) {
-        target = { provider: 'groq', model: routed.model };
-      } else {
-        target = { provider: 'blockrun', model: routed.model || 'auto' };
-      }
+    if (!target && ai.defaultEntry) {
+      target = { provider: ai.defaultEntry.provider, model: ai.defaultEntry.model };
     }
-
     if (!target) {
+      // Nothing saved yet: the free BlockRun pool answers, and its model is picked live.
       target = { provider: 'blockrun', model: 'auto' };
     }
 
@@ -283,6 +264,7 @@ export async function runAgent({ text, sessionId = MAIN_SESSION, channel = 'webc
     let tokensIn = 0;
     let tokensOut = 0;
     let reply = '';
+    let actualModel = target.model;
 
     for (let step = 0; step < MAX_STEPS; step += 1) {
       const result = await callProvider({
@@ -294,6 +276,7 @@ export async function runAgent({ text, sessionId = MAIN_SESSION, channel = 'webc
         messages: history,
         tools,
       });
+      if (result.model) actualModel = result.model;
       tokensIn += result.usage?.tokensIn || 0;
       tokensOut += result.usage?.tokensOut || 0;
       if (!result.toolCalls?.length) {
@@ -331,20 +314,20 @@ export async function runAgent({ text, sessionId = MAIN_SESSION, channel = 'webc
       content: reply,
       toolTrace: trace,
       provider: target.provider,
-      model: target.model,
+      model: actualModel,
       at: nowIso(),
     });
-    const usage = await recordUsage(target.provider, target.model, { tokensIn, tokensOut });
+    const usage = await recordUsage(target.provider, actualModel, { tokensIn, tokensOut });
     fresh.tokens = (fresh.tokens || 0) + (tokensIn + tokensOut);
     fresh.cost = Number(((fresh.cost || 0) + usage.cost).toFixed(5));
     fresh.provider = target.provider;
-    fresh.model = fresh.model || `${target.provider}/${target.model}`;
+    fresh.model = fresh.model || `${target.provider}/${actualModel}`;
     await saveSession(fresh);
 
     return {
       reply,
       provider: target.provider,
-      model: target.model,
+      model: actualModel,
       trace,
       usage: { ...usage, tokensIn, tokensOut },
       session: fresh,

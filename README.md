@@ -23,12 +23,22 @@ An OpenClaw-style AI gateway that runs on Render.com. It starts with **zero AI k
 
 Without a key or model the gateway does **not** crash and does **not** exit:
 
-- `GET /health` → `200 {"status":"demo","message":"Add an AI model in Settings"}`
-- `POST /api/chat` → `400 {"error":"No AI model configured. Add an API key and a model name in Settings > AI Providers."}`
+- With no saved model, chat answers on the **BlockRun free pool**. The app reads BlockRun's model list at run time and picks a free model, so no model name is built into the code. The real model name is shown in the reply.
+- `GET /health` → `200` with the provider and model used.
+- `POST /api/chat` → `400 {"error":"No AI model configured. Add an API key and a model name in Settings > AI Providers."}` only when the free pool cannot answer (for example a network error or no free model listed).
 - The dashboard, channels, sessions, cron, tools, skills and MCP settings all work.
-- Startup log: `[AI] No model configured. Dashboard and tools still work. Add one in Settings > AI Providers.`
 
-**No model name is hardcoded in the backend.** The user adds every provider + model pair in the UI. The model used by chat is the saved default; there is no fallback model.
+**No model name is hardcoded.** The user adds every provider + model pair in the UI. A saved model and the saved default always win over the free pool.
+
+### Free providers
+
+| Provider | Key | Note |
+| --- | --- | --- |
+| BlockRun | none | 9 free open models. Writes `auto` when you do not name one. |
+| Rewind.ai | none | Rewind's own API answers with a Cloudflare browser check, so this provider runs on the BlockRun free pool. |
+| NVIDIA NIM | `NVIDIA_API_KEY` | Free build tier. A real model id is required. |
+
+A Cloudflare browser check cannot be passed from a server, and no header fixes it. The app now says so in plain words when a host blocks a request.
 
 ---
 
@@ -71,6 +81,9 @@ When the list is empty the page shows the banner **No AI model configured - Add 
 | OpenAI | `OPENAI_API_KEY` |
 | Google Gemini | `GEMINI_API_KEY` |
 | Ollama | `OLLAMA_BASE_URL` |
+| BlockRun | no key (free models) |
+| Rewind.ai | no key (runs on BlockRun free models) |
+| NVIDIA NIM | `NVIDIA_API_KEY` |
 
 - **Test** reads the provider model list, then sends one tiny chat request. A model that is not in the list gets a clear error with similar ids, not a 404 later in chat.
 - **Save** checks the model against the provider model list before it writes.

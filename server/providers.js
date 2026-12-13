@@ -21,17 +21,38 @@ export const BLOCKRUN_FREE_MODELS = [
 export const GROQ_BASE = 'https://api.groq.com/openai/v1';
 export const REWIND_BASE = 'https://api.rewind.ai/api/v1';
 
-export function pickProviderAndModel(userMsg) {
-  const q = (userMsg || '').toLowerCase();
-  const isHacking = /(nmap|port|scan|pentest|nikto|gobuster|sqlmap|kali|hexstrike|exploit|vuln)/i.test(q);
+let freeCache = { at: 0, ids: [] };
 
-  if (isHacking) {
-    // Priority 1: BlockRun - free, no key, allows hacking
-    // Priority 2: Nvidia Nemotron - allows hacking
-    return { provider: 'blockrun', model: 'nvidia/nemotron-3-ultra-253b', base: BLOCKRUN_BASE, key: 'none' };
-  } else {
-    return { provider: 'groq', model: 'qwen/qwen3-32b', base: GROQ_BASE, key: process.env.GROQ_API_KEY || '' };
+/** Free BlockRun models, read live from its API so no model name is baked in. */
+export async function blockrunFreeModels() {
+  if (freeCache.ids.length && Date.now() - freeCache.at < 600000) return freeCache.ids;
+  try {
+    const data = await fetchJson(`${BLOCKRUN_BASE}/models`, {}, 15000);
+    const ids = (data.data || []).filter((m) => m.billing_mode === 'free').map((m) => m.id);
+    if (ids.length) freeCache = { at: Date.now(), ids };
+  } catch (err) {
+    console.warn(`[blockrun] free model list failed: ${err.message}`);
   }
+  return freeCache.ids;
+}
+
+/** Pick a valid free model: the one asked for, or a live free one when the name is "auto". */
+async function resolveFreeModel(requested) {
+  const raw = String(requested || '').trim();
+  const ids = await blockrunFreeModels();
+  if (raw && raw !== 'auto' && raw !== 'default') {
+    if (ids.includes(raw)) return raw;
+    const err = new Error(`BlockRun does not offer the free model "${raw}". Free models now: ${ids.slice(0, 8).join(', ') || 'none right now'}.`);
+    err.status = 400;
+    throw err;
+  }
+  const pick = ids.find((id) => /nemotron|laguna|bolt|gemma/i.test(id)) || ids[0];
+  if (!pick) {
+    const err = new Error('BlockRun lists no free model right now. Try again in a minute.');
+    err.status = 503;
+    throw err;
+  }
+  return pick;
 }
 
 function openAiBase(provider, baseUrl) {
@@ -41,7 +62,8 @@ function openAiBase(provider, baseUrl) {
     case 'blockrun':
       return BLOCKRUN_BASE;
     case 'rewind':
-      return REWIND_BASE;
+      // api.rewind.ai answers with a Cloudflare browser check, so this provider runs on BlockRun.
+      return BLOCKRUN_BASE;
     case 'openai':
       return 'https://api.openai.com/v1';
     case 'openrouter':
@@ -186,35 +208,18 @@ async function callOpenAiCompatible({ provider, model, apiKey, baseUrl, system, 
     temperature: provider === 'blockrun' ? 0.7 : 0.3,
   };
 
-  let modelToSend = model || 'auto';
-  if (!modelToSend || modelToSend === 'undefined' || modelToSend === undefined) {
-    modelToSend = provider === 'rewind' ? 'Qwen 3 30B' : 'auto';
-  }
-
-  // Provider-specific fix
-  if (provider === 'blockrun' || (baseUrl && baseUrl.includes('blockrun.ai'))) {
-     if (modelToSend && modelToSend !== 'auto' && modelToSend !== 'default') {
-        body.model = modelToSend;
-     }
-  } else if (provider === 'rewind' || (baseUrl && baseUrl.includes('rewind.ai'))) {
-     const map = {
-       'Qwen 3 30B': 'qwen-3-30b',
-       'Qwen3 Coder 30B': 'qwen3-coder-30b',
-       'DeepSeek V4 Flash': 'deepseek-v4-flash',
-       'Ministral 8B': 'ministral-8b',
-       'Hermes 3 405B Instruct (free)': 'nous-hermes-3-405b',
-       'Hermes 4 405B': 'hermes-4-405b',
-       'Nous: Hermes 3 405B Instruct (free)': 'nous-hermes-3-405b'
-     };
-     body.model = map[modelToSend] || modelToSend;
-  } else if (provider === 'nvidia' || (baseUrl && baseUrl.includes('nvidia.com'))) {
-     if (modelToSend === 'auto' || !modelToSend || modelToSend === 'undefined') {
-        modelToSend = 'nvidia/llama-3.1-nemotron-70b-instruct';
-     }
-     body.model = modelToSend;
-     apiKey = apiKey || process.env.NVIDIA_API_KEY || '';
+  if (provider === 'blockrun' || provider === 'rewind') {
+    body.model = await resolveFreeModel(model);
+  } else if (provider === 'nvidia') {
+    if (!model || model === 'auto' || model === 'default') {
+      const err = new Error('NVIDIA NIM needs a model id. Copy one from build.nvidia.com and save it.');
+      err.status = 400;
+      throw err;
+    }
+    body.model = model;
+    apiKey = apiKey || process.env.NVIDIA_API_KEY || '';
   } else {
-     body.model = modelToSend;
+    body.model = model;
   }
 
   if (provider === 'groq') {
@@ -236,25 +241,11 @@ async function callOpenAiCompatible({ provider, model, apiKey, baseUrl, system, 
     headers['X-Title'] = 'GIDIX OpenClaw';
   }
 
-  let data;
-  try {
-    data = await fetchJson(`${openAiBase(provider, baseUrl)}/chat/completions`, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify(body),
-    });
-  } catch (err) {
-    if (provider === 'blockrun' && body.model) {
-      delete body.model;
-      data = await fetchJson(`${openAiBase(provider, baseUrl)}/chat/completions`, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify(body),
-      });
-    } else {
-      throw err;
-    }
-  }
+  const data = await fetchJson(`${openAiBase(provider, baseUrl)}/chat/completions`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(body),
+  });
 
   const message = data.choices?.[0]?.message || {};
   const toolCalls = (message.tool_calls || []).map((call) => {
@@ -269,6 +260,8 @@ async function callOpenAiCompatible({ provider, model, apiKey, baseUrl, system, 
   return {
     text: typeof message.content === 'string' ? message.content : '',
     toolCalls,
+    // The model the provider says it used, so a routed free model shows its real name.
+    model: data.model || body.model || '',
     usage: { tokensIn: data.usage?.prompt_tokens || 0, tokensOut: data.usage?.completion_tokens || 0 },
   };
 }

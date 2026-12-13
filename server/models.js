@@ -11,14 +11,18 @@ import { fetchJson, maskKey, newId, nowIso } from './util.js';
  * The default pair is also written to openclaw_config under the key "default_model".
  */
 
-const PROVIDERS = ['blockrun', 'nvidia', 'groq', 'openrouter', 'anthropic', 'openai', 'gemini', 'ollama'];
+const PROVIDERS = ['blockrun', 'nvidia', 'rewind', 'groq', 'openrouter', 'anthropic', 'openai', 'gemini', 'ollama'];
+
+const blockrunList = () => ({
+  url: 'https://blockrun.ai/api/v1/models',
+  headers: {},
+  pick: (data) => (data.data || []).map((m) => m.id),
+});
 
 const MODEL_LIST = {
-  blockrun: () => ({
-    url: '',
-    headers: {},
-    pick: () => ['auto', 'nvidia/nemotron-3-ultra-253b', 'qwen/qwen3-32b', 'deepseek-ai/deepseek-r1', 'meta/llama-3.3-70b-instruct'],
-  }),
+  blockrun: blockrunList,
+  // Rewind's own API blocks servers with Cloudflare, so it runs on the free BlockRun pool.
+  rewind: blockrunList,
   nvidia: (apiKey) => ({
     url: 'https://integrate.api.nvidia.com/v1/models',
     headers: apiKey ? { Authorization: `Bearer ${apiKey}` } : {},
@@ -186,15 +190,21 @@ export async function listModelsForProvider(provider, apiKey, baseUrl) {
 
 /** Check the provider model list. If the list cannot be read, the model is not rejected. */
 export async function checkModelExists({ provider, model, apiKey, baseUrl }) {
-  if (provider === 'blockrun') {
-    return { checked: true, ok: true, count: 5 };
+  // The free pool picks a live model when the name is "auto", so there is nothing to check.
+  if ((provider === 'blockrun' || provider === 'rewind') && ['auto', 'default'].includes(String(model || '').toLowerCase())) {
+    return { checked: false, ok: true, warning: `${provider} picks a free model at request time.` };
   }
   let ids;
   try {
     ids = await listModelsForProvider(provider, apiKey, baseUrl);
   } catch (err) {
     if (err.status === 401 || err.status === 403) {
-      return { checked: true, ok: false, error: `${provider} rejected the API key. Check the key and try again.` };
+      const noKey = provider === 'blockrun' || provider === 'rewind';
+      return {
+        checked: true,
+        ok: false,
+        error: noKey ? `${provider} refused the request: ${err.message}` : `${provider} rejected the API key. Check the key and try again.`,
+      };
     }
     return {
       checked: false,

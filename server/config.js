@@ -2,8 +2,6 @@ import { defaultEntry, listModelEntries, publicModelEntry } from './models.js';
 import { loadAgents, loadDoc, saveBotTokens, saveDoc } from './store.js';
 import { maskKey } from './util.js';
 
-export const DEFAULT_MODEL = 'openai/gpt-oss-20b';
-
 function envName(provider) {
   return {
     blockrun: '',
@@ -35,10 +33,10 @@ export const PROVIDER_META = {
     url: 'https://build.nvidia.com',
   },
   rewind: {
-    label: 'Rewind.ai - FREE',
+    label: 'Rewind.ai - FREE (via BlockRun)',
     keyEnv: '',
-    hint: 'Free, no API key needed. Qwen, DeepSeek, Ministral, Hermes open models.',
-    url: 'https://api.rewind.ai',
+    hint: 'Rewind.ai blocks servers with a Cloudflare check, so this uses the free BlockRun models. No key needed.',
+    url: 'https://blockrun.ai',
   },
   groq: {
     label: 'Groq',
