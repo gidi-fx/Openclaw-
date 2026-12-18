@@ -1,5 +1,4 @@
 import { PROVIDER_IDS, getAiConfig } from './config.js';
-import { REWIND_BASE, REWIND_DEFAULT_MODEL } from './models.js';
 import { fetchJson } from './util.js';
 
 export const NVIDIA_BASE = 'https://integrate.api.nvidia.com/v1';
@@ -20,40 +19,19 @@ export const BLOCKRUN_FREE_MODELS = [
 ];
 
 export const GROQ_BASE = 'https://api.groq.com/openai/v1';
-export { REWIND_BASE };
+export const CLOUDFLARE_BASE = 'https://api.cloudflare.com/client/v4/accounts';
 
-let freeCache = { at: 0, ids: [] };
+export function pickProviderAndModel(userMsg) {
+  const q = (userMsg || '').toLowerCase();
+  const isHacking = /(nmap|port|scan|pentest|nikto|gobuster|sqlmap|kali|hexstrike|exploit|vuln)/i.test(q);
 
-/** Free BlockRun models, read live from its API so no model name is baked in. */
-export async function blockrunFreeModels() {
-  if (freeCache.ids.length && Date.now() - freeCache.at < 600000) return freeCache.ids;
-  try {
-    const data = await fetchJson(`${BLOCKRUN_BASE}/models`, {}, 15000);
-    const ids = (data.data || []).filter((m) => m.billing_mode === 'free').map((m) => m.id);
-    if (ids.length) freeCache = { at: Date.now(), ids };
-  } catch (err) {
-    console.warn(`[blockrun] free model list failed: ${err.message}`);
+  if (isHacking) {
+    // Priority 1: BlockRun - free, no key, allows hacking
+    // Priority 2: Nvidia Nemotron - allows hacking
+    return { provider: 'blockrun', model: 'nvidia/nemotron-3-ultra-253b', base: BLOCKRUN_BASE, key: 'none' };
+  } else {
+    return { provider: 'groq', model: 'qwen/qwen3-32b', base: GROQ_BASE, key: process.env.GROQ_API_KEY || '' };
   }
-  return freeCache.ids;
-}
-
-/** Pick a valid free model: the one asked for, or a live free one when the name is "auto". */
-async function resolveFreeModel(requested) {
-  const raw = String(requested || '').trim();
-  const ids = await blockrunFreeModels();
-  if (raw && raw !== 'auto' && raw !== 'default') {
-    if (ids.includes(raw)) return raw;
-    const err = new Error(`BlockRun does not offer the free model "${raw}". Free models now: ${ids.slice(0, 8).join(', ') || 'none right now'}.`);
-    err.status = 400;
-    throw err;
-  }
-  const pick = ids.find((id) => /nemotron|laguna|bolt|gemma/i.test(id)) || ids[0];
-  if (!pick) {
-    const err = new Error('BlockRun lists no free model right now. Try again in a minute.');
-    err.status = 503;
-    throw err;
-  }
-  return pick;
 }
 
 function openAiBase(provider, baseUrl) {
@@ -62,9 +40,10 @@ function openAiBase(provider, baseUrl) {
       return NVIDIA_BASE;
     case 'blockrun':
       return BLOCKRUN_BASE;
-    case 'rewind':
-      // Rewind.ai is its own provider. Use its saved base URL, else the direct API.
-      return (baseUrl || REWIND_BASE).replace(/\/$/, '');
+    case 'cloudflare': {
+      const accountId = baseUrl || process.env.CLOUDFLARE_ACCOUNT_ID || '';
+      return `${CLOUDFLARE_BASE}/${accountId}/ai/v1`;
+    }
     case 'openai':
       return 'https://api.openai.com/v1';
     case 'openrouter':
@@ -209,21 +188,30 @@ async function callOpenAiCompatible({ provider, model, apiKey, baseUrl, system, 
     temperature: provider === 'blockrun' ? 0.7 : 0.3,
   };
 
-  if (provider === 'blockrun') {
-    body.model = await resolveFreeModel(model);
-  } else if (provider === 'rewind') {
-    const name = String(model || '').trim();
-    body.model = !name || name === 'auto' || name === 'default' ? REWIND_DEFAULT_MODEL : name;
-  } else if (provider === 'nvidia') {
-    if (!model || model === 'auto' || model === 'default') {
-      const err = new Error('NVIDIA NIM needs a model id. Copy one from build.nvidia.com and save it.');
-      err.status = 400;
-      throw err;
-    }
-    body.model = model;
-    apiKey = apiKey || process.env.NVIDIA_API_KEY || '';
+  let modelToSend = model || 'auto';
+  if (!modelToSend || modelToSend === 'undefined' || modelToSend === undefined) {
+    modelToSend = provider === 'cloudflare' ? '@cf/meta/llama-3.3-70b-instruct' : 'auto';
+  }
+
+  // Provider-specific fix
+  if (provider === 'blockrun' || (baseUrl && baseUrl.includes('blockrun.ai'))) {
+     if (modelToSend && modelToSend !== 'auto' && modelToSend !== 'default') {
+        body.model = modelToSend;
+     }
+  } else if (provider === 'cloudflare' || (baseUrl && baseUrl.includes('cloudflare.com'))) {
+     if (!modelToSend || modelToSend === 'auto' || modelToSend === 'undefined') {
+        modelToSend = '@cf/meta/llama-3.3-70b-instruct';
+     }
+     body.model = modelToSend;
+     apiKey = apiKey || process.env.CLOUDFLARE_API_KEY || '';
+  } else if (provider === 'nvidia' || (baseUrl && baseUrl.includes('nvidia.com'))) {
+     if (modelToSend === 'auto' || !modelToSend || modelToSend === 'undefined') {
+        modelToSend = 'nvidia/llama-3.1-nemotron-70b-instruct';
+     }
+     body.model = modelToSend;
+     apiKey = apiKey || process.env.NVIDIA_API_KEY || '';
   } else {
-    body.model = model;
+     body.model = modelToSend;
   }
 
   if (provider === 'groq') {
@@ -238,19 +226,36 @@ async function callOpenAiCompatible({ provider, model, apiKey, baseUrl, system, 
     }));
     body.tool_choice = 'auto';
   }
-  const headers = { 'Content-Type': 'application/json' };
-  // BlockRun takes no key. Rewind takes a key only when the user saved one.
+  const headers = {
+    'Content-Type': 'application/json',
+    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120 Safari/537.36',
+    'Accept': 'application/json, text/plain, */*',
+  };
   if (apiKey && provider !== 'blockrun') headers.Authorization = `Bearer ${apiKey}`;
   if (provider === 'openrouter') {
     headers['HTTP-Referer'] = process.env.PUBLIC_URL || 'https://github.com/gidix/openclaw-render';
     headers['X-Title'] = 'GIDIX OpenClaw';
   }
 
-  const data = await fetchJson(`${openAiBase(provider, baseUrl)}/chat/completions`, {
-    method: 'POST',
-    headers,
-    body: JSON.stringify(body),
-  });
+  let data;
+  try {
+    data = await fetchJson(`${openAiBase(provider, baseUrl)}/chat/completions`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(body),
+    });
+  } catch (err) {
+    if (provider === 'blockrun' && body.model) {
+      delete body.model;
+      data = await fetchJson(`${openAiBase(provider, baseUrl)}/chat/completions`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(body),
+      });
+    } else {
+      throw err;
+    }
+  }
 
   const message = data.choices?.[0]?.message || {};
   const toolCalls = (message.tool_calls || []).map((call) => {
@@ -265,8 +270,6 @@ async function callOpenAiCompatible({ provider, model, apiKey, baseUrl, system, 
   return {
     text: typeof message.content === 'string' ? message.content : '',
     toolCalls,
-    // The model the provider says it used, so a routed free model shows its real name.
-    model: data.model || body.model || '',
     usage: { tokensIn: data.usage?.prompt_tokens || 0, tokensOut: data.usage?.completion_tokens || 0 },
   };
 }
@@ -361,7 +364,6 @@ export async function testProvider({ provider, model, apiKey, baseUrl }) {
   }
   let name = String(model || '').trim();
   if (provider === 'blockrun' && !name) name = 'auto';
-  if (provider === 'rewind' && (!name || name === 'auto' || name === 'default')) name = REWIND_DEFAULT_MODEL;
   if (!name && provider !== 'blockrun') {
     const err = new Error('Model name is required.');
     err.status = 400;
@@ -370,7 +372,7 @@ export async function testProvider({ provider, model, apiKey, baseUrl }) {
   if (provider === 'nvidia' && !apiKey) {
     apiKey = process.env.NVIDIA_API_KEY || '';
   }
-  if (provider !== 'ollama' && provider !== 'blockrun' && provider !== 'rewind' && !apiKey) {
+  if (provider !== 'ollama' && provider !== 'blockrun' && !apiKey) {
     const err = new Error(`No API key for ${provider}. Add a key or set its environment variable.`);
     err.status = 400;
     throw err;

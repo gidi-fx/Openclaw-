@@ -1,12 +1,14 @@
-import { REWIND_DEFAULT_MODEL, defaultEntry, listModelEntries, publicModelEntry } from './models.js';
+import { defaultEntry, listModelEntries, publicModelEntry } from './models.js';
 import { loadAgents, loadDoc, saveBotTokens, saveDoc } from './store.js';
 import { maskKey } from './util.js';
+
+export const DEFAULT_MODEL = 'openai/gpt-oss-20b';
 
 function envName(provider) {
   return {
     blockrun: '',
     nvidia: 'NVIDIA_API_KEY',
-    rewind: '',
+    cloudflare: 'CLOUDFLARE_API_KEY',
     anthropic: 'ANTHROPIC_API_KEY',
     openai: 'OPENAI_API_KEY',
     gemini: 'GEMINI_API_KEY',
@@ -16,14 +18,14 @@ function envName(provider) {
   }[provider];
 }
 
-export const PROVIDER_IDS = ['blockrun', 'nvidia', 'rewind', 'groq', 'openrouter', 'anthropic', 'openai', 'gemini', 'ollama'];
+export const PROVIDER_IDS = ['blockrun', 'nvidia', 'cloudflare', 'groq', 'openrouter', 'anthropic', 'openai', 'gemini', 'ollama'];
 
 // Provider metadata for UI and configuration
 export const PROVIDER_META = {
   blockrun: {
     label: 'BlockRun (Free Auto)',
     keyEnv: '',
-    hint: 'Free, no API key needed. Reads the live free model list and picks one when the model is "auto".',
+    hint: 'Free, no API key needed. Auto-routes to uncensored models (Nemotron/Qwen/DeepSeek).',
     url: 'https://blockrun.ai',
   },
   nvidia: {
@@ -32,11 +34,11 @@ export const PROVIDER_META = {
     hint: 'Free build tier. Nemotron models allow security testing.',
     url: 'https://build.nvidia.com',
   },
-  rewind: {
-    label: 'Rewind.ai - FREE',
-    keyEnv: '',
-    hint: 'Calls api.rewind.ai directly. It is browser based and may need a bypass. No key needed.',
-    url: 'https://rewind.ai',
+  cloudflare: {
+    label: 'Cloudflare Workers AI',
+    keyEnv: 'CLOUDFLARE_API_KEY',
+    hint: 'Cloudflare free neuron models (Llama 3.3 70B, DeepSeek R1). Requires Account ID and API Key.',
+    url: 'https://dash.cloudflare.com',
   },
   groq: {
     label: 'Groq',
@@ -146,10 +148,10 @@ export async function getAiConfig() {
     const baseUrl = savedBaseUrl || (id === 'ollama' ? OLLAMA_DEFAULT_URL : '');
     providers[id] = {
       apiKey,
-      baseUrl,
-      model: entry?.model || (id === 'blockrun' ? 'auto' : id === 'rewind' ? REWIND_DEFAULT_MODEL : ''),
-      configured: id === 'blockrun' || id === 'rewind' ? true : id === 'ollama' ? Boolean(savedBaseUrl) : Boolean(apiKey),
-      source: id === 'blockrun' || id === 'rewind' ? 'free' : saved.apiKey ? 'config' : envKey ? 'env' : savedBaseUrl ? 'config' : 'none',
+      baseUrl: savedBaseUrl || (id === 'cloudflare' ? process.env.CLOUDFLARE_ACCOUNT_ID || '' : baseUrl),
+      model: entry?.model || (id === 'blockrun' ? 'auto' : id === 'cloudflare' ? '@cf/meta/llama-3.3-70b-instruct' : ''),
+      configured: id === 'blockrun' ? true : id === 'cloudflare' ? Boolean(apiKey && (savedBaseUrl || process.env.CLOUDFLARE_ACCOUNT_ID)) : id === 'ollama' ? Boolean(savedBaseUrl) : Boolean(apiKey),
+      source: id === 'blockrun' ? 'free' : saved.apiKey || (id === 'cloudflare' && envKey) ? 'config' : envKey ? 'env' : savedBaseUrl ? 'config' : 'none',
     };
   }
   return {
