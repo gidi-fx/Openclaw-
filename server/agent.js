@@ -1,4 +1,4 @@
-import { getAiConfig, loadConfig, PROVIDER_META, PROVIDER_IDS } from './config.js';
+import { getAiConfig, loadConfig, PROVIDER_META, PROVIDER_IDS, PROVIDER_MODELS } from './config.js';
 import { callProvider, resolveTarget, splitModelSpec } from './providers.js';
 import { MAIN_SESSION, getSession, saveSession } from './sessions.js';
 import { listSkills, loadAgents, loadMemory, loadUsage, paths, saveUsage } from './store.js';
@@ -169,7 +169,7 @@ export async function handleCommand(text, session, config, ai) {
   const { cmd, arg } = command;
   if (cmd === '/help') {
     return {
-      reply: 'Commands:\n/model — show the model of this session\n/model gpt-4o — switch model\n/model openrouter/anthropic/claude-sonnet-4 — switch with provider\n/model reset — use the default model\n/reset — clear this conversation\n/status — show gateway status\n/tools — list loaded tools',
+      reply: `Commands:\n/model — show the model of this session\n/model blockrun/auto — free auto model (no key)\n/model cloudflare/${PROVIDER_MODELS.cloudflare[0].id} — Cloudflare Workers AI (backend key)\n/model nvidia/${PROVIDER_MODELS.nvidia[0].id} — NVIDIA NIM\n/model reset — use the default model\n/reset — clear this conversation\n/status — show gateway status\n/tools — list loaded tools`,
     };
   }
   if (cmd === '/status') {
@@ -189,9 +189,11 @@ export async function handleCommand(text, session, config, ai) {
   }
   if (cmd === '/model') {
     if (!arg || arg === 'list') {
-      const rows = (ai.entries || []).map((entry) => `${entry.provider}/${entry.model}${entry.isDefault ? ' (default)' : ''}`);
+      const rows = (ai.entries || [])
+        .filter((entry) => PROVIDER_IDS.includes(entry.provider))
+        .map((entry) => `${entry.provider}/${entry.model}${entry.isDefault ? ' (default)' : ''}`);
       return {
-        reply: `Current: ${session.model || modelLabel(ai)}\n\n${rows.length ? rows.join('\n') : 'No model saved yet.'}\n\nAdd models in Settings > AI Providers. Switch with: /model groq/<model-name>`,
+        reply: `Current: ${session.model || modelLabel(ai)}\n\n${rows.length ? rows.join('\n') : 'No model saved yet.'}\n\nProviders: blockrun (no key), cloudflare (backend key), nvidia.\nSwitch with: /model blockrun/auto`,
       };
     }
     if (arg === 'reset' || arg === 'default') {
@@ -200,9 +202,17 @@ export async function handleCommand(text, session, config, ai) {
       return { reply: `Model reset. Using ${modelLabel(ai)}.` };
     }
     const target = splitModelSpec(arg, ai);
-    if (!target) return { reply: `Unknown model: ${arg}. Add it in Settings > AI Providers first.` };
+    if (!target || !PROVIDER_IDS.includes(target.provider)) {
+      return { reply: `Unknown model: ${arg}. Use blockrun, cloudflare, or nvidia.` };
+    }
     if (!ai.providers[target.provider]?.configured) {
-      return { reply: `No key saved for ${PROVIDER_META[target.provider].label}. Go to Settings > AI Providers to add it.` };
+      if (target.provider === 'cloudflare') {
+        return { reply: 'Cloudflare runs on the backend. Set CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_KEY on the server.' };
+      }
+      if (target.provider === 'nvidia') {
+        return { reply: 'No key saved for NVIDIA NIM. Go to Settings > AI Providers to add NVIDIA_API_KEY.' };
+      }
+      return { reply: `No key saved for ${PROVIDER_META[target.provider]?.label || target.provider}. Go to Settings > AI Providers to add it.` };
     }
     session.model = `${target.provider}/${target.model}`;
     await saveSession(session);
@@ -237,13 +247,16 @@ export async function runAgent({ text, sessionId = MAIN_SESSION, channel = 'webc
 
     let target = null;
     if (fresh.model && fresh.model !== 'auto' && fresh.model !== 'default') {
-      target = splitModelSpec(fresh.model, ai);
+      const parsed = splitModelSpec(fresh.model, ai);
+      if (parsed && PROVIDER_IDS.includes(parsed.provider)) {
+        target = parsed;
+      }
     }
-    if (!target && ai.defaultEntry) {
+    if (!target && ai.defaultEntry && PROVIDER_IDS.includes(ai.defaultEntry.provider)) {
       target = { provider: ai.defaultEntry.provider, model: ai.defaultEntry.model };
     }
-    if (!target) {
-      // Nothing saved yet: the free BlockRun pool answers, and its model is picked live.
+    if (!target || !PROVIDER_IDS.includes(target.provider)) {
+      // Nothing saved yet or stale provider: route through the live free BlockRun pool.
       target = { provider: 'blockrun', model: 'auto' };
     }
 

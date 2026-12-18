@@ -12,6 +12,7 @@ import { createWhatsApp } from './channels/whatsapp.js';
 import {
   PROVIDER_IDS,
   PROVIDER_META,
+  PROVIDER_MODELS,
   agentsWithModels,
   getAiConfig,
   loadConfig,
@@ -90,10 +91,7 @@ export async function callNvidia(messages, model = 'nvidia/llama-3.1-nemotron-70
   return res.json();
 }
 
-// Provider routing lives in providers.js. Blocks here only name their own base URL:
-// blockrun -> https://blockrun.ai/api/v1, rewind -> https://api.rewind.ai/api/v1.
-// The rewind provider keeps its own base URL. It is never rewritten to BlockRun.
-export const GROQ_BASE = 'https://api.groq.com/openai/v1';
+// Provider routing lives in providers.js (only cloudflare, nvidia, and blockrun).
 
 const app = express();
 app.set('trust proxy', 1);
@@ -270,7 +268,11 @@ app.get('/api/config', wrap(async (req, res) => {
     ...status,
     config: publicConfig(config),
     meta: PROVIDER_META,
-    envKeys: Object.fromEntries(PROVIDER_IDS.map((id) => [id, Boolean(process.env[PROVIDER_META[id].keyEnv] && id !== 'ollama')])),
+    envKeys: {
+      cloudflare: Boolean(process.env.CLOUDFLARE_API_KEY && process.env.CLOUDFLARE_ACCOUNT_ID),
+      nvidia: Boolean(process.env.NVIDIA_API_KEY),
+      blockrun: false,
+    },
     dataDir: paths.data,
     dataWritable: dataDirWritable,
   });
@@ -281,6 +283,7 @@ app.put('/api/config', wrap(async (req, res) => {
   const body = req.body || {};
   if (body.providers && typeof body.providers === 'object') {
     for (const id of PROVIDER_IDS) {
+      if (id === 'cloudflare' || id === 'blockrun') continue;
       const incoming = body.providers[id];
       if (!incoming || typeof incoming !== 'object') continue;
       const current = config.providers[id] || {};
@@ -309,15 +312,24 @@ app.post('/api/config/test', wrap(async (req, res) => {
 app.get('/api/models', wrap(async (req, res) => {
   const ai = await getAiConfig();
   res.json({
-    models: ai.entries.map((entry) => ({
-      id: entry.id,
-      provider: entry.provider,
-      label: PROVIDER_META[entry.provider].label,
-      model: entry.model,
-      displayName: entry.displayName || '',
-      configured: ai.providers[entry.provider]?.configured || false,
-      isDefault: entry.isDefault,
-      value: `${entry.provider}/${entry.model}`,
+    models: ai.entries
+      .filter((entry) => PROVIDER_IDS.includes(entry.provider))
+      .map((entry) => ({
+        id: entry.id,
+        provider: entry.provider,
+        label: PROVIDER_META[entry.provider].label,
+        model: entry.model,
+        displayName: entry.displayName || '',
+        configured: ai.providers[entry.provider]?.configured || false,
+        isDefault: entry.isDefault,
+        value: `${entry.provider}/${entry.model}`,
+      })),
+    presets: PROVIDER_MODELS,
+    providers: PROVIDER_IDS.map((id) => ({
+      id,
+      label: PROVIDER_META[id].label,
+      configured: Boolean(ai.providers[id]?.configured),
+      backendOnly: Boolean(PROVIDER_META[id].backendOnly),
     })),
     defaultProvider: ai.defaultProvider,
     defaultModel: ai.defaultModel,
@@ -342,8 +354,14 @@ async function providerInput(body) {
   if (provider === 'blockrun' && !model) {
     model = 'auto';
   }
+  if (provider === 'cloudflare' && !model) {
+    model = PROVIDER_MODELS.cloudflare[0].id;
+  }
+  if (provider === 'nvidia' && !model) {
+    model = PROVIDER_MODELS.nvidia[0].id;
+  }
   if (!model) {
-    const err = new Error('Model name is required. Type the exact model id from the provider.');
+    const err = new Error('Model name is required. Pick a model from the list.');
     err.status = 400;
     throw err;
   }
@@ -353,18 +371,23 @@ async function providerInput(body) {
     throw err;
   }
   const ai = await getAiConfig();
-  let apiKey = String(body.apiKey || '').trim() || ai.providers[provider]?.apiKey;
-  if (provider === 'nvidia' && !apiKey) {
-    apiKey = process.env.NVIDIA_API_KEY || '';
-  }
-  // Ollama and Rewind may carry their own base URL. Rewind is never pointed at BlockRun.
-  const baseUrl = provider === 'ollama' || provider === 'rewind'
-    ? String(body.baseUrl || '').trim() || ai.providers[provider]?.baseUrl
-    : '';
-  if (provider !== 'ollama' && provider !== 'blockrun' && provider !== 'rewind' && !apiKey) {
-    const err = new Error(`Add an API key for ${PROVIDER_META[provider]?.label || provider}, or set ${PROVIDER_META[provider]?.keyEnv}.`);
-    err.status = 400;
-    throw err;
+  let apiKey = '';
+  let baseUrl = '';
+  if (provider === 'cloudflare') {
+    apiKey = process.env.CLOUDFLARE_API_KEY || '';
+    baseUrl = process.env.CLOUDFLARE_ACCOUNT_ID || '';
+    if (!apiKey || !baseUrl) {
+      const err = new Error('Cloudflare Workers AI runs on the backend. Set CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_KEY on the server.');
+      err.status = 400;
+      throw err;
+    }
+  } else if (provider === 'nvidia') {
+    apiKey = String(body.apiKey || '').trim() || ai.providers.nvidia?.apiKey || process.env.NVIDIA_API_KEY || '';
+    if (!apiKey) {
+      const err = new Error('Add an API key for NVIDIA NIM, or set NVIDIA_API_KEY on the backend.');
+      err.status = 400;
+      throw err;
+    }
   }
   return { provider, model, apiKey, baseUrl, ai };
 }
@@ -401,16 +424,10 @@ app.post('/api/providers', wrap(async (req, res) => {
   const { provider, model, apiKey, baseUrl } = await providerInput(req.body || {});
   const check = await checkModelExists({ provider, model, apiKey, baseUrl });
   if (!check.ok) throw modelError(provider, model, check);
-  if (provider === 'ollama' && baseUrl) {
-    const config = await loadConfig();
-    config.providers = config.providers || {};
-    config.providers.ollama = { ...(config.providers.ollama || {}), baseUrl };
-    await saveConfig(config);
-  }
   const entry = await addModelEntry({
     provider,
     model,
-    apiKey,
+    apiKey: provider === 'nvidia' ? apiKey : '',
     displayName: req.body?.displayName || '',
   });
   res.status(201).json({

@@ -89,7 +89,7 @@ export async function fetchJson(url, options = {}, timeoutMs = 120000) {
   if (!res.ok) {
     const host = hostOf(url);
     if (isCloudflareChallenge(text)) {
-      const err = new Error(`${host} blocked the request with a Cloudflare browser check (HTTP ${res.status}). No header can pass it. Use a provider that accepts server calls: BlockRun (free, no key), OpenRouter or Groq.`);
+      const err = new Error(`${host} blocked the request with a Cloudflare browser check (HTTP ${res.status}). No header can pass it. Use a provider that accepts server calls: BlockRun (free, no key), Cloudflare Workers AI, or NVIDIA NIM.`);
       err.status = 403;
       err.code = 'CLOUDFLARE_CHALLENGE';
       err.host = host;

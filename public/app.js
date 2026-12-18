@@ -190,7 +190,7 @@ function renderChatLog() {
     log.innerHTML = `<div class="empty">
       <div style="font-size:34px;margin-bottom:10px">🦞</div>
       <p><b>Your claw is ready.</b></p>
-      <p class="small">It can run shell commands, use files, browse the web, remember things and call HexStrike tools.<br/>Type <code>/model gpt-4o</code> to switch model. Type <code>/help</code> for commands.</p>
+      <p class="small">It can run shell commands, use files, browse the web, remember things and call HexStrike tools.<br/>Type <code>/model blockrun/auto</code> to use free auto routing. Type <code>/help</code> for commands.</p>
     </div>`;
   } else {
     log.innerHTML = state.messages.map(messageHtml).join('');
@@ -220,26 +220,54 @@ async function loadChat() {
     }
     const modelSelect = $('#model-select');
     if (modelSelect) {
-      const presets = [
-        { value: 'cloudflare/@cf/meta/llama-3.3-70b-instruct', label: '[FREE] Cloudflare - Llama 3.3 70B' },
-        { value: 'cloudflare/@cf/deepseek-ai/deepseek-r1-distill-qwen-32b', label: '[FREE] Cloudflare - DeepSeek R1 32B' },
-        { value: 'cloudflare/@cf/meta/llama-3.1-8b-instruct', label: '[FREE] Cloudflare - Llama 3.1 8B' },
-        { value: 'cloudflare/@cf/qwen/qwen2.5-72b-instruct', label: '[FREE] Cloudflare - Qwen 2.5 72B' },
-        { value: 'blockrun/auto', label: '[FREE NO KEY] BlockRun Auto (Nemotron) - for hacking' },
-        { value: 'nvidia/llama-3.1-nemotron-70b-instruct', label: '[FREE] Nvidia Nemotron 70B - for hacking' },
-        { value: 'groq/qwen/qwen3-32b', label: '[FREE] Groq Qwen 32B - for hacking' },
-        { value: 'groq/openai/gpt-oss-20b', label: '[FREE] Groq GPT-OSS 20B' },
-        { value: 'groq/openai/gpt-oss-120b', label: '[STRICT] Groq GPT-OSS 120B (blocks hack)' },
+      const fallbackPresets = {
+        cloudflare: [
+          { id: '@cf/meta/llama-3.3-70b-instruct-fp8-fast', label: 'Llama 3.3 70B Fast' },
+          { id: '@cf/deepseek-ai/deepseek-r1-distill-qwen-32b', label: 'DeepSeek R1 32B' },
+          { id: '@cf/meta/llama-3.1-8b-instruct', label: 'Llama 3.1 8B' },
+          { id: '@cf/qwen/qwen2.5-coder-32b-instruct', label: 'Qwen 2.5 Coder 32B' },
+        ],
+        nvidia: [
+          { id: 'nvidia/llama-3.1-nemotron-70b-instruct', label: 'Nemotron 70B Instruct' },
+          { id: 'nvidia/llama-3.1-nemotron-ultra-253b', label: 'Nemotron Ultra 253B' },
+          { id: 'nvidia/nemotron-3-nano-30b-a3b', label: 'Nemotron 3 Nano 30B' },
+          { id: 'meta/llama-3.3-70b-instruct', label: 'Llama 3.3 70B Instruct' },
+          { id: 'deepseek-ai/deepseek-r1', label: 'DeepSeek R1' },
+        ],
+        blockrun: [
+          { id: 'auto', label: 'BlockRun Auto (No Key)' },
+          { id: 'nvidia/nemotron-3-ultra-550b', label: 'Nemotron 3 Ultra 550B (Free)' },
+          { id: 'nvidia/nemotron-3-super-120b', label: 'Nemotron 3.5 Super 120B (Free)' },
+          { id: 'thinkingmachines/inkling-2-small', label: 'Inkling 2 Small (Free)' },
+        ],
+      };
+      const presetMap = models.presets || fallbackPresets;
+      const blockrunOptions = (presetMap.blockrun || fallbackPresets.blockrun).map((m) => ({
+        value: `blockrun/${m.id}`,
+        label: m.id === 'auto' ? 'BlockRun Auto (No Key)' : `BlockRun · ${m.label}`,
+      }));
+      const presetOptions = [
+        ...(presetMap.cloudflare || fallbackPresets.cloudflare).map((m) => ({
+          value: `cloudflare/${m.id}`,
+          label: `Cloudflare · ${m.label}`,
+        })),
+        ...(presetMap.nvidia || fallbackPresets.nvidia).map((m) => ({
+          value: `nvidia/${m.id}`,
+          label: `NVIDIA · ${m.label}`,
+        })),
       ];
-      const configured = (models.models || []).filter((m) => m.configured);
+      const allowedProviders = new Set(['cloudflare', 'nvidia', 'blockrun']);
+      const configured = (models.models || []).filter((m) => allowedProviders.has(m.provider) && m.configured);
       const current = session.model || (models.defaultModel ? `${models.defaultProvider}/${models.defaultModel}` : 'blockrun/auto');
-      const isPresetSelected = presets.some((p) => p.value === current);
+      const allStaticValues = new Set([...blockrunOptions, ...presetOptions].map((p) => p.value));
+      const matchedStatic = allStaticValues.has(current);
 
-      const presetsHtml = `<optgroup label="Preset Models">${presets.map((p) => `<option value="${esc(p.value)}" ${p.value === current ? 'selected' : ''}>${esc(p.label)}</option>`).join('')}</optgroup>`;
+      const blockrunHtml = `<optgroup label="BlockRun (No Key)">${blockrunOptions.map((p) => `<option value="${esc(p.value)}" ${p.value === current ? 'selected' : ''}>${esc(p.label)}</option>`).join('')}</optgroup>`;
+      const presetsHtml = `<optgroup label="Preset Models">${presetOptions.map((p) => `<option value="${esc(p.value)}" ${p.value === current ? 'selected' : ''}>${esc(p.label)}</option>`).join('')}</optgroup>`;
       const savedHtml = configured.length
-        ? `<optgroup label="Saved Models">${configured.map((m) => `<option value="${esc(m.value)}" ${!isPresetSelected && m.value === current ? 'selected' : ''}>${esc(m.displayName || `${m.label} · ${m.model}`)}${m.isDefault ? ' (default)' : ''}</option>`).join('')}</optgroup>`
+        ? `<optgroup label="Saved Models">${configured.map((m) => `<option value="${esc(m.value)}" ${!matchedStatic && m.value === current ? 'selected' : ''}>${esc(m.displayName || `${m.label} · ${m.model}`)}${m.isDefault ? ' (default)' : ''}</option>`).join('')}</optgroup>`
         : '';
-      modelSelect.innerHTML = presetsHtml + savedHtml;
+      modelSelect.innerHTML = blockrunHtml + presetsHtml + savedHtml;
     }
   } catch (err) {
     const log = $('#chat-log');
@@ -397,10 +425,22 @@ async function mountOverview() {
         <div class="card">
           <h2>Providers</h2>
           <div class="status-list">
-            ${providers.providers.map((p) => `<div class="row between">
-              <div><b>${esc(p.label)}</b><div class="muted small">${esc(p.model || (p.id === 'blockrun' ? 'auto' : p.id === 'cloudflare' ? '@cf/meta/llama-3.3-70b-instruct' : 'no model added'))}${p.source === 'env' ? ' · env key' : ''}</div></div>
-              ${p.id === 'blockrun' ? '<span class="badge green">FREE NO KEY - Auto</span>' : p.id === 'nvidia' ? '<span class="badge green">FREE - Nemotron</span>' : p.id === 'cloudflare' ? '<span class="badge green">FREE</span>' : p.id === 'groq' ? '<span class="badge green">FREE</span>' : p.configured ? '<span class="badge green">ready</span>' : '<span class="badge">no key</span>'}
-            </div>`).join('')}
+            ${providers.providers.map((p) => {
+              const badge = p.id === 'blockrun'
+                ? '<span class="badge green">FREE NO KEY</span>'
+                : p.id === 'cloudflare'
+                  ? (p.configured ? '<span class="badge green">BACKEND KEY</span>' : '<span class="badge yellow">env missing</span>')
+                  : (p.configured ? '<span class="badge green">key ready</span>' : '<span class="badge">no key</span>');
+              const subtitle = p.id === 'blockrun'
+                ? (p.model || 'auto')
+                : p.id === 'cloudflare'
+                  ? (p.model || '@cf/meta/llama-3.3-70b-instruct-fp8-fast')
+                  : `${p.model || 'no model added'}${p.source === 'env' ? ' · env key' : ''}`;
+              return `<div class="row between">
+              <div><b>${esc(p.label)}</b><div class="muted small">${esc(subtitle)}</div></div>
+              ${badge}
+            </div>`;
+            }).join('')}
           </div>
           <a class="btn small" href="#/settings" style="margin-top:12px">Manage providers</a>
         </div>
@@ -818,7 +858,7 @@ async function mountAgents() {
       <div class="row between"><h3>${esc(agent.name)}</h3><span class="badge">${esc(agent.session)}</span></div>
       <p class="muted small" style="margin:6px 0 12px">${esc(agent.description)}</p>
       <div class="kv"><div><span>Model</span><span class="mono wrap">${esc(agent.effectiveModel)}</span></div></div>
-      <div class="field" style="margin-top:12px"><label>Override model for this agent</label><input data-model="${agent.id}" value="${esc(agent.model)}" placeholder="openrouter/auto or gpt-4o" /></div>
+      <div class="field" style="margin-top:12px"><label>Override model for this agent</label><input data-model="${agent.id}" value="${esc(agent.model)}" placeholder="blockrun/auto or nvidia/llama-3.1-nemotron-70b-instruct" /></div>
       <button class="btn small primary" data-save-agent="${agent.id}">Save</button>
     </div>`).join('')}</div>`;
     $$('[data-save-agent]').forEach((b) => b.addEventListener('click', async () => {
@@ -1105,30 +1145,60 @@ async function mountTools() {
 /* ============================== SETTINGS ============================== */
 const pageSettings = () => `<div id="settings-body"><div class="empty">Loading settings…</div></div>`;
 
+function providerModelsList(cfg, providerId) {
+  const fromCfg = cfg.modelsByProvider?.[providerId];
+  if (Array.isArray(fromCfg) && fromCfg.length) return fromCfg;
+  return (cfg.providers || []).find((p) => p.id === providerId)?.models || [];
+}
+
 function providersPanel(cfg) {
-  const entries = cfg.models || [];
+  const entries = (cfg.models || []).filter((m) => ['cloudflare', 'nvidia', 'blockrun'].includes(m.provider));
   const meta = cfg.meta || {};
-  const providerOptions = Object.entries(meta)
-    .map(([id, item]) => `<option value="${esc(id)}">${esc(item.label)}</option>`).join('');
+  const activeProviders = (cfg.providers || []).filter((p) => ['cloudflare', 'nvidia', 'blockrun'].includes(p.id));
+  const providerOptions = activeProviders
+    .map((p) => `<option value="${esc(p.id)}">${esc(p.label)}</option>`).join('');
+  const initialProvider = activeProviders[0]?.id || 'cloudflare';
+  const initialModels = providerModelsList(cfg, initialProvider);
   const defaultId = entries.find((entry) => entry.isDefault)?.id || entries[0]?.id || '';
+  const cfStatus = activeProviders.find((p) => p.id === 'cloudflare');
   return `<div class="stack">
-    ${entries.length ? '' : '<div class="notice" id="no-model-banner"><b>No AI model configured - Add one in Settings &gt; AI Providers</b></div>'}
     <div class="card">
       <div class="row between" style="margin-bottom:4px">
         <h2 style="margin:0">Add AI Provider</h2>
         <span class="badge ${entries.length ? 'green' : 'yellow'}">${entries.length} saved</span>
       </div>
-      <p class="muted small" style="margin:0 0 14px">No model name is built in. Pick a provider, type the exact model id, then test it before you save. Keys stay in the backend and are never shown again.</p>
+      <p class="muted small" style="margin:0 0 14px">Only Cloudflare Workers AI (backend key), NVIDIA NIM, and BlockRun (free, no key) are enabled. Pick a provider below to load its models.</p>
       <form id="provider-add-form" class="stack">
         <div class="inline-fields">
-          <div class="field"><label>Provider</label><select name="provider" required>${providerOptions}</select></div>
-          <div class="field"><label>Model name</label><input name="model" list="model-suggestions" placeholder="e.g. auto, nemotron-70b, gpt-oss-20b" /><datalist id="model-suggestions"><option value="auto">BlockRun Auto (Free)</option><option value="nvidia/llama-3.1-nemotron-70b-instruct">Nvidia Nemotron 70B</option><option value="nvidia/nemotron-3-ultra-253b">Nemotron 3 Ultra 253B</option><option value="qwen/qwen3-32b">Groq Qwen 32B</option><option value="openai/gpt-oss-20b">Groq GPT-OSS 20B</option><option value="openai/gpt-oss-120b">Groq GPT-OSS 120B</option></datalist></div>
+          <div class="field">
+            <label>Model</label>
+            <select name="model" id="provider-model-select" required>
+              ${initialModels.map((m) => `<option value="${esc(m.id)}">${esc(m.label)} (${esc(m.id)})</option>`).join('')}
+            </select>
+          </div>
+          <div class="field">
+            <label>Provider</label>
+            <select name="provider" id="provider-select" required>${providerOptions}</select>
+          </div>
         </div>
         <div class="inline-fields">
-          <div class="field"><label>API key (optional)</label><input name="apiKey" type="password" autocomplete="off" placeholder="Uses a saved key or env var when empty" /></div>
-          <div class="field"><label>Display name (optional)</label><input name="displayName" placeholder="Fast Groq model" /></div>
+          <div class="field" id="provider-apikey-field">
+            <label>API key (optional if set in env)</label>
+            <input name="apiKey" type="password" autocomplete="off" placeholder="Paste NVIDIA API key (nvapi-…)" />
+          </div>
+          <div class="field" id="provider-backend-note" style="display:none">
+            <label>Authentication</label>
+            <div class="notice" id="provider-auth-notice" style="margin:0">
+              ${cfStatus?.configured
+                ? '<span class="badge green">BACKEND KEY</span> Uses CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_KEY on the server.'
+                : '<span class="badge yellow">env missing</span> Set CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_KEY on the server.'}
+            </div>
+          </div>
+          <div class="field">
+            <label>Display name (optional)</label>
+            <input name="displayName" placeholder="e.g. Fast Llama 3.3" />
+          </div>
         </div>
-        <div class="field" data-ollama-only style="display:none"><label>Ollama base URL</label><input name="baseUrl" placeholder="http://127.0.0.1:11434" /></div>
         <div class="row">
           <button type="button" class="btn" id="provider-test">Test Key &amp; Model</button>
           <button type="submit" class="btn primary">Save</button>
@@ -1141,17 +1211,25 @@ function providersPanel(cfg) {
       <div class="row between"><h2 style="margin:0">Saved Providers</h2><span class="muted small">${entries.length} model${entries.length === 1 ? '' : 's'}</span></div>
       ${entries.length ? `<div style="overflow:auto;margin-top:10px"><table>
         <thead><tr><th>Provider</th><th>Model</th><th>Status</th><th>Default?</th><th>Actions</th></tr></thead>
-        <tbody>${entries.map((m) => `<tr>
+        <tbody>${entries.map((m) => {
+          const pInfo = activeProviders.find((p) => p.id === m.provider);
+          const badge = m.provider === 'blockrun'
+            ? '<span class="badge green">FREE NO KEY</span>'
+            : m.provider === 'cloudflare'
+              ? (pInfo?.configured ? '<span class="badge green">BACKEND KEY</span>' : '<span class="badge yellow">env missing</span>')
+              : (m.hasKey || pInfo?.configured ? '<span class="badge green">key ready</span>' : '<span class="badge">no key</span>');
+          return `<tr>
           <td>${esc(meta[m.provider]?.label || m.provider)}</td>
           <td class="mono small">${esc(m.model)}${m.displayName ? `<div class="muted small">${esc(m.displayName)}</div>` : ''}</td>
-          <td>${m.provider === 'blockrun' ? '<span class="badge green">FREE NO KEY - Auto</span>' : m.provider === 'nvidia' ? '<span class="badge green">FREE - Nemotron</span>' : m.provider === 'cloudflare' ? '<span class="badge green">FREE</span>' : m.provider === 'groq' ? '<span class="badge green">FREE</span>' : m.hasKey ? '<span class="badge green">key ready</span>' : '<span class="badge">no key</span>'}</td>
+          <td>${badge}</td>
           <td>${m.isDefault ? '<span class="badge green">default</span>' : '<span class="muted small">—</span>'}</td>
           <td><div class="row" style="gap:6px">
             ${m.isDefault ? '' : `<button class="btn small" data-make-default="${esc(m.id)}">Set Default</button>`}
             <button class="btn small danger" data-delete-provider="${esc(m.id)}">Delete</button>
           </div></td>
-        </tr>`).join('')}</tbody>
-      </table></div>` : '<p class="muted small" style="margin-top:10px">No providers saved yet. Add one above.</p>'}
+        </tr>`;
+        }).join('')}</tbody>
+      </table></div>` : '<p class="muted small" style="margin-top:10px">No providers saved yet. BlockRun works automatically with no key, or save a provider above.</p>'}
     </div>
 
     <div class="card">
@@ -1160,7 +1238,7 @@ function providersPanel(cfg) {
         <div class="field"><label>Chat uses this model</label><select id="default-model-select">${entries.map((m) => `<option value="${esc(m.id)}" ${m.id === defaultId ? 'selected' : ''}>${esc(meta[m.provider]?.label || m.provider)} · ${esc(m.model)}</option>`).join('')}</select></div>
       </div>
       <div class="row"><button class="btn primary" type="button" id="save-default-model">Save default</button><span class="muted small">${cfg.defaultModel ? `Now: ${esc(cfg.defaultProvider)}/${esc(cfg.defaultModel)}` : 'No default yet.'}</span></div>`
-        : '<div class="notice">No AI model configured - Add one in Settings &gt; AI Providers</div>'}
+        : '<div class="notice">No saved default model. Chat automatically uses BlockRun (free, no key).</div>'}
     </div>
 
     <div class="card">
@@ -1325,22 +1403,52 @@ function bindProvidersForm(cfg) {
   const result = $('#provider-test-result');
   const payload = () => {
     const data = new FormData(form);
+    const provider = String(data.get('provider') || '');
     return {
-      provider: String(data.get('provider') || ''),
+      provider,
       model: String(data.get('model') || '').trim(),
-      apiKey: String(data.get('apiKey') || ''),
+      apiKey: provider === 'nvidia' ? String(data.get('apiKey') || '') : '',
       displayName: String(data.get('displayName') || ''),
-      baseUrl: String(data.get('baseUrl') || ''),
     };
   };
   const setResult = (html) => { if (result) result.innerHTML = html; };
-  const providerSelect = form?.querySelector('[name="provider"]');
-  const toggleOllama = () => {
-    const box = $('[data-ollama-only]');
-    if (box) box.style.display = providerSelect?.value === 'ollama' ? '' : 'none';
+  const providerSelect = $('#provider-select');
+  const modelSelect = $('#provider-model-select');
+  const apiKeyField = $('#provider-apikey-field');
+  const backendNote = $('#provider-backend-note');
+  const authNotice = $('#provider-auth-notice');
+  const activeProviders = (cfg.providers || []).filter((p) => ['cloudflare', 'nvidia', 'blockrun'].includes(p.id));
+
+  const syncProviderUI = () => {
+    const p = providerSelect?.value || 'cloudflare';
+    const models = providerModelsList(cfg, p);
+    if (modelSelect) {
+      modelSelect.innerHTML = models
+        .map((m) => `<option value="${esc(m.id)}">${esc(m.label)} (${esc(m.id)})</option>`)
+        .join('');
+    }
+    const pInfo = activeProviders.find((item) => item.id === p);
+    if (p === 'nvidia') {
+      if (apiKeyField) apiKeyField.style.display = '';
+      if (backendNote) backendNote.style.display = 'none';
+    } else if (p === 'cloudflare') {
+      if (apiKeyField) apiKeyField.style.display = 'none';
+      if (backendNote) backendNote.style.display = '';
+      if (authNotice) {
+        authNotice.innerHTML = pInfo?.configured
+          ? '<span class="badge green">BACKEND KEY</span> Uses CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_KEY on the server.'
+          : '<span class="badge yellow">env missing</span> Set CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_KEY on the server.';
+      }
+    } else {
+      if (apiKeyField) apiKeyField.style.display = 'none';
+      if (backendNote) backendNote.style.display = '';
+      if (authNotice) {
+        authNotice.innerHTML = '<span class="badge green">FREE NO KEY</span> Routes automatically to a live free BlockRun model.';
+      }
+    }
   };
-  providerSelect?.addEventListener('change', toggleOllama);
-  toggleOllama();
+  providerSelect?.addEventListener('change', syncProviderUI);
+  syncProviderUI();
 
   $('#provider-test')?.addEventListener('click', async (event) => {
     const button = event.currentTarget;

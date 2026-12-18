@@ -25,18 +25,12 @@ services:
       # Leave it empty to use the container data folder (free tier has no disk).
       - key: DATABASE_URL
         sync: false
-      # Optional. The dashboard (Settings > AI Providers) is the normal way to add keys.
+      # Active providers: BlockRun (free, no key), Cloudflare Workers AI (backend key), NVIDIA NIM.
       - key: DEFAULT_PROVIDER
-        value: openrouter
-      - key: ANTHROPIC_API_KEY
+        value: blockrun
+      - key: CLOUDFLARE_ACCOUNT_ID
         value: ""
-      - key: OPENAI_API_KEY
-        value: ""
-      - key: GEMINI_API_KEY
-        value: ""
-      - key: OPENROUTER_API_KEY
-        value: ""
-      - key: GROQ_API_KEY
+      - key: CLOUDFLARE_API_KEY
         value: ""
       - key: NVIDIA_API_KEY
         value: ""

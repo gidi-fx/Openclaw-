@@ -1,37 +1,64 @@
-import { PROVIDER_IDS, getAiConfig } from './config.js';
+import { PROVIDER_IDS, PROVIDER_MODELS, getAiConfig } from './config.js';
 import { fetchJson } from './util.js';
 
 export const NVIDIA_BASE = 'https://integrate.api.nvidia.com/v1';
-export const NVIDIA_MODELS = [
-  'nvidia/llama-3.1-nemotron-70b-instruct',
-  'nvidia/llama-3.1-nemotron-ultra-253b',
-  'nvidia/nemotron-3-nano-30b-a3b',
-  'meta/llama-3.3-70b-instruct',
-  'deepseek-ai/deepseek-r1',
-];
+export const NVIDIA_MODELS = PROVIDER_MODELS.nvidia.map((m) => m.id);
 
 export const BLOCKRUN_BASE = 'https://blockrun.ai/api/v1';
 export const BLOCKRUN_FREE_MODELS = [
-  'nvidia/nemotron-3-ultra-253b',
-  'qwen/qwen3-32b',
-  'deepseek-ai/deepseek-r1',
-  'meta/llama-3.3-70b-instruct',
+  'nvidia/nemotron-3-ultra-550b',
+  'nvidia/nemotron-3-super-120b',
+  'thinkingmachines/inkling-2-small',
 ];
 
-export const GROQ_BASE = 'https://api.groq.com/openai/v1';
 export const CLOUDFLARE_BASE = 'https://api.cloudflare.com/client/v4/accounts';
 
-export function pickProviderAndModel(userMsg) {
-  const q = (userMsg || '').toLowerCase();
-  const isHacking = /(nmap|port|scan|pentest|nikto|gobuster|sqlmap|kali|hexstrike|exploit|vuln)/i.test(q);
+const CLOUDFLARE_MODEL_ALIASES = {
+  '@cf/meta/llama-3.3-70b-instruct': '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
+  '@cf/qwen/qwen2.5-72b-instruct': '@cf/qwen/qwen2.5-coder-32b-instruct',
+};
 
-  if (isHacking) {
-    // Priority 1: BlockRun - free, no key, allows hacking
-    // Priority 2: Nvidia Nemotron - allows hacking
-    return { provider: 'blockrun', model: 'nvidia/nemotron-3-ultra-253b', base: BLOCKRUN_BASE, key: 'none' };
-  } else {
-    return { provider: 'groq', model: 'qwen/qwen3-32b', base: GROQ_BASE, key: process.env.GROQ_API_KEY || '' };
+let blockrunCache = { at: 0, ids: [] };
+
+/**
+ * Fetch live free available models from BlockRun (cached for 5 minutes).
+ * BlockRun requires a concrete model string (never undefined or "auto").
+ */
+export async function getBlockRunFreeModels() {
+  if (blockrunCache.ids.length && Date.now() - blockrunCache.at < 5 * 60 * 1000) {
+    return blockrunCache.ids;
   }
+  try {
+    const data = await fetchJson(`${BLOCKRUN_BASE}/models`, { headers: {} }, 12000);
+    const list = Array.isArray(data?.data) ? data.data : [];
+    const free = list
+      .filter((m) => m?.id && (m.billing_mode === 'free' || (m.pricing?.input === 0 && m.pricing?.output === 0)))
+      .sort((a, b) => {
+        const aAvail = a.available !== false ? 0 : 1;
+        const bAvail = b.available !== false ? 0 : 1;
+        if (aAvail !== bAvail) return aAvail - bAvail;
+        const aPref = BLOCKRUN_FREE_MODELS.indexOf(a.id);
+        const bPref = BLOCKRUN_FREE_MODELS.indexOf(b.id);
+        return (aPref === -1 ? 99 : aPref) - (bPref === -1 ? 99 : bPref);
+      })
+      .map((m) => m.id);
+    if (free.length) {
+      blockrunCache = { at: Date.now(), ids: free };
+      return free;
+    }
+  } catch (err) {
+    console.warn(`[blockrun] Failed to refresh free model list: ${err.message}`);
+  }
+  return [...BLOCKRUN_FREE_MODELS];
+}
+
+export function pickProviderAndModel() {
+  return {
+    provider: 'blockrun',
+    model: BLOCKRUN_FREE_MODELS[0],
+    base: BLOCKRUN_BASE,
+    key: 'none',
+  };
 }
 
 function openAiBase(provider, baseUrl) {
@@ -44,26 +71,18 @@ function openAiBase(provider, baseUrl) {
       const accountId = baseUrl || process.env.CLOUDFLARE_ACCOUNT_ID || '';
       return `${CLOUDFLARE_BASE}/${accountId}/ai/v1`;
     }
-    case 'openai':
-      return 'https://api.openai.com/v1';
-    case 'openrouter':
-      return 'https://openrouter.ai/api/v1';
-    case 'groq':
-      return GROQ_BASE;
-    case 'ollama':
-      return `${(baseUrl || 'http://127.0.0.1:11434').replace(/\/$/, '')}/v1`;
     default:
-      return baseUrl;
+      return BLOCKRUN_BASE;
   }
 }
 
-/** Parse a session model spec such as "groq/openai/gpt-oss-20b". No model name is assumed. */
+/** Parse a model spec such as "cloudflare/@cf/meta/llama-3.3-70b-instruct-fp8-fast", "nvidia/...", or "auto". */
 export function splitModelSpec(spec, ai) {
   const raw = String(spec || '').trim();
   if (!raw) return null;
   const lowered = raw.toLowerCase();
   if (lowered === 'default' || lowered === 'auto') {
-    return ai?.defaultEntry ? { provider: ai.defaultEntry.provider, model: ai.defaultEntry.model } : { provider: 'blockrun', model: 'auto' };
+    return { provider: 'blockrun', model: 'auto' };
   }
 
   const slash = raw.indexOf('/');
@@ -72,24 +91,28 @@ export function splitModelSpec(spec, ai) {
     const model = raw.slice(slash + 1);
     if (PROVIDER_IDS.includes(prefix) && model) return { provider: prefix, model };
   }
-  const saved = (ai?.entries || []).find((entry) => entry.model === raw);
+  if (raw.startsWith('@cf/')) {
+    return { provider: 'cloudflare', model: raw };
+  }
+  const saved = (ai?.entries || []).find((entry) => entry.model === raw && PROVIDER_IDS.includes(entry.provider));
   if (saved) return { provider: saved.provider, model: saved.model };
-  if (/^nemotron/i.test(raw)) return { provider: 'nvidia', model: raw };
-  if (/^claude/i.test(raw)) return { provider: 'anthropic', model: raw };
-  if (/^(gpt|o1|o3|o4|chatgpt)/i.test(raw)) return { provider: 'openai', model: raw };
-  if (/^gemini/i.test(raw)) return { provider: 'gemini', model: raw };
-  if (ai?.defaultProvider) return { provider: ai.defaultProvider, model: raw };
-  return { provider: 'blockrun', model: raw || 'auto' };
+  if (BLOCKRUN_FREE_MODELS.includes(raw)) return { provider: 'blockrun', model: raw };
+  if (/^(nvidia|meta|deepseek-ai)\//i.test(raw) || /^nemotron/i.test(raw)) {
+    return { provider: 'nvidia', model: raw };
+  }
+  return { provider: 'blockrun', model: raw };
 }
 
 export async function resolveTarget(preferredProvider) {
   const ai = await getAiConfig();
-  if (!ai.defaultEntry) return { ai, provider: 'blockrun', model: 'auto', apiKey: '' };
-  const saved = preferredProvider
-    ? ai.entries.find((entry) => entry.provider === preferredProvider)
-    : null;
-  const entry = saved || ai.defaultEntry;
-  return { ai, provider: entry.provider, model: entry.model, apiKey: entry.apiKey };
+  if (preferredProvider && PROVIDER_IDS.includes(preferredProvider)) {
+    const saved = ai.entries.find((entry) => entry.provider === preferredProvider);
+    if (saved) return { ai, provider: saved.provider, model: saved.model, apiKey: saved.apiKey };
+  }
+  if (ai.defaultEntry && PROVIDER_IDS.includes(ai.defaultEntry.provider)) {
+    return { ai, provider: ai.defaultEntry.provider, model: ai.defaultEntry.model, apiKey: ai.defaultEntry.apiKey };
+  }
+  return { ai, provider: 'blockrun', model: 'auto', apiKey: '' };
 }
 
 function toOpenAiMessages(system, messages) {
@@ -116,107 +139,119 @@ function toOpenAiMessages(system, messages) {
   return out;
 }
 
-function anthropicMessages(messages) {
-  const out = [];
-  const push = (role, blocks) => {
-    if (!blocks.length) return;
-    const last = out[out.length - 1];
-    if (last && last.role === role) last.content.push(...blocks);
-    else out.push({ role, content: blocks });
-  };
-  for (const turn of messages) {
-    if (turn.role === 'user') {
-      push('user', [{ type: 'text', text: turn.content || '' }]);
-    } else if (turn.role === 'assistant') {
-      const blocks = [];
-      if (turn.content) blocks.push({ type: 'text', text: turn.content });
-      for (const call of turn.toolCalls || []) {
-        blocks.push({ type: 'tool_use', id: call.id, name: call.name, input: call.args || {} });
-      }
-      push('assistant', blocks);
-      const results = (turn.toolResults || []).map((r) => ({
-        type: 'tool_result',
-        tool_use_id: r.id,
-        content: r.content,
-      }));
-      if (results.length) push('user', results);
-    }
+function normalizeModelForProvider(provider, model) {
+  const raw = String(model || '').trim();
+  if (!raw || raw === 'undefined' || raw === 'null') {
+    if (provider === 'cloudflare') return PROVIDER_MODELS.cloudflare[0].id;
+    if (provider === 'nvidia') return PROVIDER_MODELS.nvidia[0].id;
+    return 'auto';
   }
-  return out;
+  if (provider === 'cloudflare') {
+    if (raw === 'auto' || raw === 'default') return PROVIDER_MODELS.cloudflare[0].id;
+    return CLOUDFLARE_MODEL_ALIASES[raw] || raw;
+  }
+  if (provider === 'nvidia') {
+    if (raw === 'auto' || raw === 'default') return PROVIDER_MODELS.nvidia[0].id;
+    return raw;
+  }
+  return raw;
 }
 
-function geminiContents(messages) {
-  const out = [];
-  const push = (role, parts) => {
-    if (!parts.length) return;
-    const last = out[out.length - 1];
-    if (last && last.role === role) last.parts.push(...parts);
-    else out.push({ role, parts });
+async function callBlockRun({ model, system, messages, tools }) {
+  const freeModels = await getBlockRunFreeModels();
+  const requested = String(model || '').trim();
+  const candidates = [];
+  if (requested && !['auto', 'default', 'undefined', 'null'].includes(requested.toLowerCase())) {
+    candidates.push(requested);
+  }
+  for (const id of freeModels) {
+    if (!candidates.includes(id)) candidates.push(id);
+  }
+  if (!candidates.length) {
+    candidates.push(...BLOCKRUN_FREE_MODELS);
+  }
+
+  const baseBody = {
+    messages: toOpenAiMessages(system, messages),
+    temperature: 0.7,
   };
-  for (const turn of messages) {
-    if (turn.role === 'user') {
-      push('user', [{ text: turn.content || '' }]);
-    } else if (turn.role === 'assistant') {
-      const parts = [];
-      if (turn.content) parts.push({ text: turn.content });
-      for (const call of turn.toolCalls || []) {
-        parts.push({ functionCall: { name: call.name, args: call.args || {} } });
+  const limitedTools = Array.isArray(tools) ? tools.slice(0, 90) : [];
+  if (limitedTools.length) {
+    baseBody.tools = limitedTools.map((tool) => ({
+      type: 'function',
+      function: { name: tool.name, description: tool.description, parameters: tool.parameters },
+    }));
+    baseBody.tool_choice = 'auto';
+  }
+
+  let lastErr = null;
+  for (const candidate of candidates) {
+    try {
+      const data = await fetchJson(`${BLOCKRUN_BASE}/chat/completions`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...baseBody, model: candidate }),
+      });
+      const message = data.choices?.[0]?.message || {};
+      const toolCalls = (message.tool_calls || []).map((call) => {
+        let args = {};
+        try {
+          args = JSON.parse(call.function?.arguments || '{}');
+        } catch {
+          args = { raw: call.function?.arguments };
+        }
+        return { id: call.id || `call_${Math.random().toString(16).slice(2)}`, name: call.function?.name, args };
+      });
+      return {
+        model: data.model || candidate,
+        text: typeof message.content === 'string' ? message.content : '',
+        toolCalls,
+        usage: { tokensIn: data.usage?.prompt_tokens || 0, tokensOut: data.usage?.completion_tokens || 0 },
+      };
+    } catch (err) {
+      lastErr = err;
+      console.warn(`[blockrun] model "${candidate}" failed (${err.status || 'err'}): ${err.message.slice(0, 180)}`);
+      // Retry next free model on unknown model (400), capacity exhausted (429), or transient server error (5xx)
+      if (err.status === 400 || err.status === 429 || (err.status >= 500 && err.status < 600)) {
+        continue;
       }
-      push('model', parts);
-      for (const result of turn.toolResults || []) {
-        push('user', [{ functionResponse: { name: result.name, response: { result: result.content } } }]);
-      }
+      throw err;
     }
   }
-  return out;
-}
-
-function sanitizeSchema(schema) {
-  if (Array.isArray(schema)) return schema.map(sanitizeSchema);
-  if (!schema || typeof schema !== 'object') return schema;
-  const out = {};
-  for (const [key, value] of Object.entries(schema)) {
-    if (key === '$schema' || key === 'additionalProperties') continue;
-    out[key] = sanitizeSchema(value);
-  }
-  return out;
+  throw lastErr || new Error('All BlockRun free models are currently at capacity. Try again shortly or switch to Cloudflare/NVIDIA.');
 }
 
 async function callOpenAiCompatible({ provider, model, apiKey, baseUrl, system, messages, tools }) {
+  if (provider === 'blockrun') {
+    return callBlockRun({ model, system, messages, tools });
+  }
+
+  let effectiveKey = apiKey || '';
+  let effectiveBase = baseUrl || '';
+
+  if (provider === 'cloudflare') {
+    effectiveKey = process.env.CLOUDFLARE_API_KEY || effectiveKey;
+    effectiveBase = process.env.CLOUDFLARE_ACCOUNT_ID || effectiveBase;
+    if (!effectiveBase || !effectiveKey) {
+      const err = new Error('Cloudflare backend credentials are missing. Set CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_KEY on the server.');
+      err.status = 400;
+      throw err;
+    }
+  } else if (provider === 'nvidia') {
+    effectiveKey = effectiveKey || process.env.NVIDIA_API_KEY || '';
+    if (!effectiveKey) {
+      const err = new Error('No key saved for NVIDIA NIM. Add your key in Settings > AI Providers or set NVIDIA_API_KEY.');
+      err.status = 400;
+      throw err;
+    }
+  }
+
+  const modelToSend = normalizeModelForProvider(provider, model);
   const body = {
+    model: modelToSend,
     messages: toOpenAiMessages(system, messages),
-    temperature: provider === 'blockrun' ? 0.7 : 0.3,
+    temperature: 0.3,
   };
-
-  let modelToSend = model || 'auto';
-  if (!modelToSend || modelToSend === 'undefined' || modelToSend === undefined) {
-    modelToSend = provider === 'cloudflare' ? '@cf/meta/llama-3.3-70b-instruct' : 'auto';
-  }
-
-  // Provider-specific fix
-  if (provider === 'blockrun' || (baseUrl && baseUrl.includes('blockrun.ai'))) {
-     if (modelToSend && modelToSend !== 'auto' && modelToSend !== 'default') {
-        body.model = modelToSend;
-     }
-  } else if (provider === 'cloudflare' || (baseUrl && baseUrl.includes('cloudflare.com'))) {
-     if (!modelToSend || modelToSend === 'auto' || modelToSend === 'undefined') {
-        modelToSend = '@cf/meta/llama-3.3-70b-instruct';
-     }
-     body.model = modelToSend;
-     apiKey = apiKey || process.env.CLOUDFLARE_API_KEY || '';
-  } else if (provider === 'nvidia' || (baseUrl && baseUrl.includes('nvidia.com'))) {
-     if (modelToSend === 'auto' || !modelToSend || modelToSend === 'undefined') {
-        modelToSend = 'nvidia/llama-3.1-nemotron-70b-instruct';
-     }
-     body.model = modelToSend;
-     apiKey = apiKey || process.env.NVIDIA_API_KEY || '';
-  } else {
-     body.model = modelToSend;
-  }
-
-  if (provider === 'groq') {
-    body.user = 'owner-authorized-pentest';
-  }
 
   const limitedTools = Array.isArray(tools) ? tools.slice(0, 90) : [];
   if (limitedTools.length) {
@@ -226,36 +261,18 @@ async function callOpenAiCompatible({ provider, model, apiKey, baseUrl, system, 
     }));
     body.tool_choice = 'auto';
   }
+
   const headers = {
     'Content-Type': 'application/json',
-    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120 Safari/537.36',
-    'Accept': 'application/json, text/plain, */*',
+    Authorization: `Bearer ${effectiveKey}`,
   };
-  if (apiKey && provider !== 'blockrun') headers.Authorization = `Bearer ${apiKey}`;
-  if (provider === 'openrouter') {
-    headers['HTTP-Referer'] = process.env.PUBLIC_URL || 'https://github.com/gidix/openclaw-render';
-    headers['X-Title'] = 'GIDIX OpenClaw';
-  }
 
-  let data;
-  try {
-    data = await fetchJson(`${openAiBase(provider, baseUrl)}/chat/completions`, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify(body),
-    });
-  } catch (err) {
-    if (provider === 'blockrun' && body.model) {
-      delete body.model;
-      data = await fetchJson(`${openAiBase(provider, baseUrl)}/chat/completions`, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify(body),
-      });
-    } else {
-      throw err;
-    }
-  }
+  const url = `${openAiBase(provider, effectiveBase)}/chat/completions`;
+  const data = await fetchJson(url, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(body),
+  });
 
   const message = data.choices?.[0]?.message || {};
   const toolCalls = (message.tool_calls || []).map((call) => {
@@ -267,121 +284,61 @@ async function callOpenAiCompatible({ provider, model, apiKey, baseUrl, system, 
     }
     return { id: call.id || `call_${Math.random().toString(16).slice(2)}`, name: call.function?.name, args };
   });
+
+  const text = typeof message.content === 'string'
+    ? message.content
+    : (typeof data.result?.response === 'string' ? data.result.response : '');
+
   return {
-    text: typeof message.content === 'string' ? message.content : '',
+    model: data.model || modelToSend,
+    text,
     toolCalls,
     usage: { tokensIn: data.usage?.prompt_tokens || 0, tokensOut: data.usage?.completion_tokens || 0 },
   };
 }
 
-async function callAnthropic({ model, apiKey, system, messages, tools }) {
-  const body = {
-    model,
-    max_tokens: 4096,
-    messages: anthropicMessages(messages),
-    temperature: 0.3,
-  };
-  if (system) body.system = system;
-  if (tools?.length) {
-    body.tools = tools.map((tool) => ({
-      name: tool.name,
-      description: tool.description,
-      input_schema: tool.parameters,
-    }));
-  }
-  const data = await fetchJson('https://api.anthropic.com/v1/messages', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'x-api-key': apiKey,
-      'anthropic-version': '2023-06-01',
-    },
-    body: JSON.stringify(body),
-  });
-  const text = (data.content || []).filter((b) => b.type === 'text').map((b) => b.text).join('\n');
-  const toolCalls = (data.content || []).filter((b) => b.type === 'tool_use').map((b) => ({
-    id: b.id,
-    name: b.name,
-    args: b.input || {},
-  }));
-  return {
-    text,
-    toolCalls,
-    usage: { tokensIn: data.usage?.input_tokens || 0, tokensOut: data.usage?.output_tokens || 0 },
-  };
-}
-
-async function callGemini({ model, apiKey, system, messages, tools }) {
-  const body = {
-    contents: geminiContents(messages),
-    generationConfig: { temperature: 0.3, maxOutputTokens: 4096 },
-  };
-  if (system) body.systemInstruction = { parts: [{ text: system }] };
-  if (tools?.length) {
-    body.tools = [{
-      functionDeclarations: tools.map((tool) => ({
-        name: tool.name,
-        description: tool.description,
-        parameters: sanitizeSchema(tool.parameters),
-      })),
-    }];
-  }
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
-  const data = await fetchJson(url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
-  });
-  const parts = data.candidates?.[0]?.content?.parts || [];
-  const text = parts.filter((p) => p.text).map((p) => p.text).join('\n');
-  const toolCalls = parts.filter((p) => p.functionCall).map((p) => ({
-    id: `call_${Math.random().toString(16).slice(2)}`,
-    name: p.functionCall.name,
-    args: p.functionCall.args || {},
-  }));
-  return {
-    text,
-    toolCalls,
-    usage: {
-      tokensIn: data.usageMetadata?.promptTokenCount || 0,
-      tokensOut: data.usageMetadata?.candidatesTokenCount || 0,
-    },
-  };
-}
-
 export async function callProvider({ provider, model, apiKey, baseUrl, system, messages, tools }) {
-  if (provider === 'anthropic') return callAnthropic({ model, apiKey, system, messages, tools });
-  if (provider === 'gemini') return callGemini({ model, apiKey, system, messages, tools });
+  if (!PROVIDER_IDS.includes(provider)) {
+    const err = new Error(`Unsupported provider "${provider}". Choose cloudflare, nvidia, or blockrun.`);
+    err.status = 400;
+    throw err;
+  }
   return callOpenAiCompatible({ provider, model, apiKey, baseUrl, system, messages, tools });
 }
 
-/** Send one tiny message with the exact provider, key and model the user typed. */
+/** Send one tiny message to test the provider and model. */
 export async function testProvider({ provider, model, apiKey, baseUrl }) {
   if (!PROVIDER_IDS.includes(provider)) {
-    const err = new Error(`Unknown provider "${provider}".`);
+    const err = new Error(`Unknown provider "${provider}". Choose cloudflare, nvidia, or blockrun.`);
     err.status = 400;
     throw err;
   }
-  let name = String(model || '').trim();
-  if (provider === 'blockrun' && !name) name = 'auto';
-  if (!name && provider !== 'blockrun') {
-    const err = new Error('Model name is required.');
-    err.status = 400;
-    throw err;
+  const name = normalizeModelForProvider(provider, model);
+  let effectiveKey = apiKey || '';
+  let effectiveBase = baseUrl || '';
+
+  if (provider === 'cloudflare') {
+    effectiveKey = process.env.CLOUDFLARE_API_KEY || '';
+    effectiveBase = process.env.CLOUDFLARE_ACCOUNT_ID || '';
+    if (!effectiveKey || !effectiveBase) {
+      const err = new Error('Cloudflare backend credentials are missing. Set CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_KEY on the server.');
+      err.status = 400;
+      throw err;
+    }
+  } else if (provider === 'nvidia') {
+    effectiveKey = effectiveKey || process.env.NVIDIA_API_KEY || '';
+    if (!effectiveKey) {
+      const err = new Error('No API key for NVIDIA NIM. Add a key or set NVIDIA_API_KEY.');
+      err.status = 400;
+      throw err;
+    }
   }
-  if (provider === 'nvidia' && !apiKey) {
-    apiKey = process.env.NVIDIA_API_KEY || '';
-  }
-  if (provider !== 'ollama' && provider !== 'blockrun' && !apiKey) {
-    const err = new Error(`No API key for ${provider}. Add a key or set its environment variable.`);
-    err.status = 400;
-    throw err;
-  }
+
   const result = await callProvider({
     provider,
-    model: name || 'auto',
-    apiKey,
-    baseUrl,
+    model: name,
+    apiKey: effectiveKey,
+    baseUrl: effectiveBase,
     system: 'Reply with one word: ok',
     messages: [{ role: 'user', content: 'ping' }],
     tools: [],
@@ -389,9 +346,9 @@ export async function testProvider({ provider, model, apiKey, baseUrl }) {
   return {
     ok: true,
     provider,
-    model: name || 'auto',
+    model: result.model || name,
     message: result.text?.trim()
-      ? `Model answered: ${result.text.trim().slice(0, 80)}`
-      : 'Model answered.',
+      ? `Model answered (${result.model || name}): ${result.text.trim().slice(0, 80)}`
+      : `Model answered (${result.model || name}).`,
   };
 }

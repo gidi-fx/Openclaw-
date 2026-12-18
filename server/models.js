@@ -4,77 +4,47 @@ import { loadDoc, saveDoc } from './store.js';
 import { fetchJson, maskKey, newId, nowIso } from './util.js';
 
 /**
- * The list of provider + model pairs the user added in Settings > AI Providers.
- * No model name is built into the backend. When the list is empty there is no model.
- *
+ * Saved provider + model pairs. Only Cloudflare, NVIDIA, and BlockRun are supported.
  * Storage: table openclaw_models when Postgres is ready, else data/aiProviders.json.
- * The default pair is also written to openclaw_config under the key "default_model".
  */
 
-const PROVIDERS = ['blockrun', 'nvidia', 'rewind', 'groq', 'openrouter', 'anthropic', 'openai', 'gemini', 'ollama'];
+const PROVIDERS = ['cloudflare', 'nvidia', 'blockrun'];
 
-const blockrunList = () => ({
-  url: 'https://blockrun.ai/api/v1/models',
-  headers: {},
-  pick: (data) => (data.data || []).map((m) => m.id),
-});
-
-/** Rewind.ai is a separate, direct provider. These are its own model ids. */
-export const REWIND_DEFAULT_MODEL = 'qwen-3-30b';
-export const REWIND_MODEL_IDS = [
-  'qwen-3-30b',
-  'qwen3-coder-30b',
-  'deepseek-v4-flash',
-  'ministral-8b',
-  'hermes-4-405b',
+export const CLOUDFLARE_MODEL_IDS = [
+  '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
+  '@cf/deepseek-ai/deepseek-r1-distill-qwen-32b',
+  '@cf/meta/llama-3.1-8b-instruct',
+  '@cf/qwen/qwen2.5-coder-32b-instruct',
 ];
 
-export const REWIND_BASE = 'https://api.rewind.ai/api/v1';
+export const BLOCKRUN_FALLBACK_FREE_MODELS = [
+  'nvidia/nemotron-3-ultra-550b',
+  'nvidia/nemotron-3-super-120b',
+  'thinkingmachines/inkling-2-small',
+];
 
 const MODEL_LIST = {
-  blockrun: blockrunList,
-  // Rewind has its own endpoint. If Cloudflare blocks the list, the known ids are used.
-  rewind: () => ({
-    url: `${REWIND_BASE}/models`,
+  blockrun: () => ({
+    url: 'https://blockrun.ai/api/v1/models',
     headers: {},
     pick: (data) => (data.data || []).map((m) => m.id),
-    fallback: REWIND_MODEL_IDS,
+    fallback: BLOCKRUN_FALLBACK_FREE_MODELS,
   }),
   nvidia: (apiKey) => ({
     url: 'https://integrate.api.nvidia.com/v1/models',
     headers: apiKey ? { Authorization: `Bearer ${apiKey}` } : {},
     pick: (data) => (data.data || []).map((m) => m.id),
   }),
-  groq: (apiKey) => ({
-    url: 'https://api.groq.com/openai/v1/models',
-    headers: { Authorization: `Bearer ${apiKey}` },
-    pick: (data) => (data.data || []).map((m) => m.id),
-  }),
-  openrouter: (apiKey) => ({
-    url: 'https://openrouter.ai/api/v1/models',
-    headers: apiKey ? { Authorization: `Bearer ${apiKey}` } : {},
-    pick: (data) => (data.data || []).map((m) => m.id),
-  }),
-  openai: (apiKey) => ({
-    url: 'https://api.openai.com/v1/models',
-    headers: { Authorization: `Bearer ${apiKey}` },
-    pick: (data) => (data.data || []).map((m) => m.id),
-  }),
-  anthropic: (apiKey) => ({
-    url: 'https://api.anthropic.com/v1/models',
-    headers: { 'x-api-key': apiKey, 'anthropic-version': '2023-06-01' },
-    pick: (data) => (data.data || []).map((m) => m.id),
-  }),
-  gemini: (apiKey) => ({
-    url: `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey)}`,
-    headers: {},
-    pick: (data) => (data.models || []).map((m) => String(m.name || '').replace(/^models\//, '')),
-  }),
-  ollama: (apiKey, baseUrl) => ({
-    url: `${(baseUrl || 'http://127.0.0.1:11434').replace(/\/$/, '')}/api/tags`,
-    headers: {},
-    pick: (data) => (data.models || []).map((m) => m.name),
-  }),
+  cloudflare: (apiKey, accountId) => {
+    const acct = accountId || process.env.CLOUDFLARE_ACCOUNT_ID || '';
+    const key = apiKey || process.env.CLOUDFLARE_API_KEY || '';
+    return {
+      url: `https://api.cloudflare.com/client/v4/accounts/${acct}/ai/v1/models`,
+      headers: key ? { Authorization: `Bearer ${key}` } : {},
+      pick: (data) => (data.data || data.result || []).map((m) => m.id || m.name).filter(Boolean),
+      fallback: CLOUDFLARE_MODEL_IDS,
+    };
+  },
 };
 
 export function isProvider(provider) {
@@ -97,26 +67,29 @@ async function readEntries() {
   if (dbEnabled()) {
     try {
       const rows = await dbListModels();
-      if (rows) return rows.map(fromRow);
+      if (rows) return rows.map(fromRow).filter((m) => PROVIDERS.includes(m.provider));
     } catch (err) {
       console.warn(`[models] Postgres read failed: ${err.message}`);
     }
   }
   const doc = await loadDoc('aiProviders', { models: [] });
   const models = Array.isArray(doc?.models) ? doc.models : [];
-  return models.map((m) => ({
-    id: m.id,
-    provider: m.provider,
-    model: m.model,
-    apiKey: decryptSecret(m.apiKey),
-    displayName: m.displayName || '',
-    isDefault: Boolean(m.isDefault),
-    createdAt: m.createdAt || nowIso(),
-  }));
+  return models
+    .filter((m) => PROVIDERS.includes(m.provider))
+    .map((m) => ({
+      id: m.id,
+      provider: m.provider,
+      model: m.model,
+      apiKey: decryptSecret(m.apiKey),
+      displayName: m.displayName || '',
+      isDefault: Boolean(m.isDefault),
+      createdAt: m.createdAt || nowIso(),
+    }));
 }
 
 async function writeEntries(entries) {
-  const encrypted = entries.map((entry) => ({ ...entry, apiKey: encryptSecret(entry.apiKey) }));
+  const clean = entries.filter((entry) => PROVIDERS.includes(entry.provider));
+  const encrypted = clean.map((entry) => ({ ...entry, apiKey: encryptSecret(entry.apiKey) }));
   await saveDoc('aiProviders', { models: encrypted });
   if (dbEnabled()) {
     try {
@@ -125,7 +98,7 @@ async function writeEntries(entries) {
       console.warn(`[models] Postgres write failed: ${err.message}`);
     }
   }
-  const def = entries.find((entry) => entry.isDefault) || null;
+  const def = clean.find((entry) => entry.isDefault) || null;
   await saveDoc('default_model', {
     provider: def?.provider || null,
     model_name: def?.model || null,
@@ -146,13 +119,15 @@ export async function listModelEntries() {
 }
 
 export function publicModelEntry(entry) {
+  const isBackend = entry.provider === 'cloudflare';
   return {
     id: entry.id,
     provider: entry.provider,
     model: entry.model,
     displayName: entry.displayName || '',
-    keyMasked: maskKey(entry.apiKey),
-    hasKey: Boolean(entry.apiKey),
+    keyMasked: isBackend ? '' : maskKey(entry.apiKey),
+    hasKey: isBackend ? Boolean(process.env.CLOUDFLARE_API_KEY && process.env.CLOUDFLARE_ACCOUNT_ID) : Boolean(entry.apiKey),
+    backendOnly: isBackend,
     isDefault: Boolean(entry.isDefault),
     createdAt: entry.createdAt,
     value: `${entry.provider}/${entry.model}`,
@@ -164,12 +139,17 @@ export function defaultEntry(entries) {
 }
 
 export async function addModelEntry({ provider, model, apiKey = '', displayName = '' }) {
+  if (!PROVIDERS.includes(provider)) {
+    const err = new Error(`Unsupported provider "${provider}". Choose cloudflare, nvidia, or blockrun.`);
+    err.status = 400;
+    throw err;
+  }
   const entries = await listModelEntries();
   const entry = {
     id: newId('m_'),
     provider,
     model: String(model).trim(),
-    apiKey: String(apiKey || '').trim(),
+    apiKey: provider === 'cloudflare' || provider === 'blockrun' ? '' : String(apiKey || '').trim(),
     displayName: String(displayName || '').trim().slice(0, 60),
     isDefault: entries.length === 0,
     createdAt: nowIso(),
@@ -197,7 +177,7 @@ export async function setDefaultModelEntry(id) {
   return updated.find((entry) => entry.id === id);
 }
 
-/** Model ids that the provider lists for this key. Throws on a bad key or network error. */
+/** Model ids that the provider lists for this key. */
 export async function listModelsForProvider(provider, apiKey, baseUrl) {
   const spec = MODEL_LIST[provider]?.(apiKey, baseUrl);
   if (!spec) throw new Error(`Unknown provider "${provider}".`);
@@ -206,31 +186,34 @@ export async function listModelsForProvider(provider, apiKey, baseUrl) {
     data = await fetchJson(spec.url, { headers: spec.headers }, 20000);
   } catch (err) {
     if (spec.fallback) {
-      console.warn(`[models] ${provider} model list blocked (${err.message}). Using the known ${provider} ids.`);
+      console.warn(`[models] ${provider} model list unavailable (${err.message}). Using known ${provider} ids.`);
       return [...spec.fallback];
     }
     throw err;
   }
-  return spec.pick(data);
+  const picked = spec.pick(data);
+  return picked.length ? picked : (spec.fallback ? [...spec.fallback] : []);
 }
 
-/** Check the provider model list. If the list cannot be read, the model is not rejected. */
+/** Check the provider model list. */
 export async function checkModelExists({ provider, model, apiKey, baseUrl }) {
-  // The free pool picks a live model when the name is "auto", so there is nothing to check.
-  if (['auto', 'default'].includes(String(model || '').toLowerCase())) {
-    if (provider === 'blockrun') return { checked: false, ok: true, warning: 'BlockRun picks a free model at request time.' };
-    if (provider === 'rewind') return { checked: false, ok: true, warning: `Rewind.ai uses ${REWIND_DEFAULT_MODEL} when the model is "auto".` };
+  if (provider === 'blockrun' && ['auto', 'default', ''].includes(String(model || '').toLowerCase())) {
+    return { checked: false, ok: true, warning: 'BlockRun automatically selects a live free model.' };
+  }
+  if (provider === 'cloudflare' && CLOUDFLARE_MODEL_IDS.includes(model)) {
+    return { checked: false, ok: true, warning: '' };
   }
   let ids;
   try {
     ids = await listModelsForProvider(provider, apiKey, baseUrl);
   } catch (err) {
     if (err.status === 401 || err.status === 403) {
-      const noKey = provider === 'blockrun' || provider === 'rewind';
       return {
         checked: true,
         ok: false,
-        error: noKey ? `${provider} refused the request: ${err.message}` : `${provider} rejected the API key. Check the key and try again.`,
+        error: provider === 'blockrun'
+          ? `BlockRun refused the request: ${err.message}`
+          : `${provider} rejected the API key. Check the key and try again.`,
       };
     }
     return {
