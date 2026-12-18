@@ -51,7 +51,7 @@ RUN git clone --depth 1 --filter=blob:none --sparse --branch "${OPENCLAW_SKILLS_
 # HexStrike AI MCP (MIT). It is not on PyPI, so it is cloned from source.
 RUN if [ "$INSTALL_HEXSTRIKE" = "1" ]; then \
       git clone --depth 1 https://github.com/0x4m4/hexstrike-ai.git /opt/hexstrike \
-      && (python3 -m pip install --no-cache-dir --break-system-packages \
+      && (python3 -m pip install --no-cache-dir --default-timeout=100 --retries 5 --break-system-packages \
             -r /opt/hexstrike/requirements.txt \
           || echo "hexstrike python dependencies failed; security tools disabled" > /opt/hexstrike/DEPS_FAILED); \
     else \
