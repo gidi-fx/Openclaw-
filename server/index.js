@@ -54,6 +54,7 @@ import { dataDirWritable, loadAgents, loadUsage, paths, saveAgents, listSkills, 
 import { NATIVE_TOOLS, appendToolAudit, readToolAudit } from './tools.js';
 import { maskKey, nowIso, trimText } from './util.js';
 import { testProvider } from './providers.js';
+import { registerAuthRoutes } from './authRoutes.js';
 
 const PORT = Number(process.env.PORT || process.env.OPENCLAW_GATEWAY_PORT || 3000);
 const HOST = '0.0.0.0';
@@ -632,6 +633,9 @@ app.delete('/api/memory/:key', wrap(async (req, res) => {
   await saveMemory(memory);
   res.json({ ok: true, memory });
 }));
+
+// ---------- auth & password changed notice routes ----------
+registerAuthRoutes(app);
 
 // ---------- MCP servers ----------
 app.get('/api/mcp', wrap(async (req, res) => {
