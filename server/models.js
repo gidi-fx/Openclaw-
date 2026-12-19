@@ -11,10 +11,22 @@ import { fetchJson, maskKey, newId, nowIso } from './util.js';
 const PROVIDERS = ['cloudflare', 'nvidia', 'blockrun'];
 
 export const CLOUDFLARE_MODEL_IDS = [
+  '@cf/ibm-granite/granite-4.0-h-micro',
+  '@cf/meta/llama-3.2-1b-instruct',
+  '@cf/meta/llama-3.1-8b-instruct-fp8-fast',
+  '@cf/meta/llama-3.2-11b-vision-instruct',
+  '@cf/meta/llama-3.2-3b-instruct',
+  '@cf/qwen/qwen3-30b-a3b-fp8',
+  '@cf/zai-org/glm-4.7-flash',
+  '@cf/google/gemma-4-26b-a4b-it',
+  '@cf/openai/gpt-oss-20b',
+  '@cf/meta/llama-4-scout-17b-16e-instruct',
+  '@cf/meta/llama-3.1-70b-instruct-fp8-fast',
   '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
-  '@cf/deepseek-ai/deepseek-r1-distill-qwen-32b',
-  '@cf/meta/llama-3.1-8b-instruct',
-  '@cf/qwen/qwen2.5-coder-32b-instruct',
+  '@cf/mistralai/mistral-small-3.1-24b-instruct',
+  '@cf/qwen/qwen3.8-27b',
+  '@cf/nvidia/nemotron-3-120b-a12b',
+  '@cf/moonshotai/kimi-k2.5',
 ];
 
 export const BLOCKRUN_FALLBACK_FREE_MODELS = [

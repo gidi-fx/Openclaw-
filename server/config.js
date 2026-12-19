@@ -42,10 +42,22 @@ export const PROVIDER_META = {
 
 export const PROVIDER_MODELS = {
   cloudflare: [
+    { id: '@cf/ibm-granite/granite-4.0-h-micro', label: 'IBM Granite 4.0 H Micro' },
+    { id: '@cf/meta/llama-3.2-1b-instruct', label: 'Llama 3.2 1B Instruct' },
+    { id: '@cf/meta/llama-3.1-8b-instruct-fp8-fast', label: 'Llama 3.1 8B Instruct Fast' },
+    { id: '@cf/meta/llama-3.2-11b-vision-instruct', label: 'Llama 3.2 11B Vision Instruct' },
+    { id: '@cf/meta/llama-3.2-3b-instruct', label: 'Llama 3.2 3B Instruct' },
+    { id: '@cf/qwen/qwen3-30b-a3b-fp8', label: 'Qwen 3 30B A3B FP8' },
+    { id: '@cf/zai-org/glm-4.7-flash', label: 'Zai GLM 4.7 Flash' },
+    { id: '@cf/google/gemma-4-26b-a4b-it', label: 'Google Gemma 4 26B' },
+    { id: '@cf/openai/gpt-oss-20b', label: 'GPT OSS 20B' },
+    { id: '@cf/meta/llama-4-scout-17b-16e-instruct', label: 'Llama 4 Scout 17B' },
+    { id: '@cf/meta/llama-3.1-70b-instruct-fp8-fast', label: 'Llama 3.1 70B Fast' },
     { id: '@cf/meta/llama-3.3-70b-instruct-fp8-fast', label: 'Llama 3.3 70B Fast' },
-    { id: '@cf/deepseek-ai/deepseek-r1-distill-qwen-32b', label: 'DeepSeek R1 32B' },
-    { id: '@cf/meta/llama-3.1-8b-instruct', label: 'Llama 3.1 8B' },
-    { id: '@cf/qwen/qwen2.5-coder-32b-instruct', label: 'Qwen 2.5 Coder 32B' },
+    { id: '@cf/mistralai/mistral-small-3.1-24b-instruct', label: 'Mistral Small 3.1 24B' },
+    { id: '@cf/qwen/qwen3.8-27b', label: 'Qwen 3.8 27B' },
+    { id: '@cf/nvidia/nemotron-3-120b-a12b', label: 'Nvidia Nemotron 3 120B' },
+    { id: '@cf/moonshotai/kimi-k2.5', label: 'Moonshot Kimi K2.5' },
   ],
   nvidia: [
     { id: 'nvidia/llama-3.1-nemotron-70b-instruct', label: 'Nemotron 70B Instruct' },
@@ -55,7 +67,7 @@ export const PROVIDER_MODELS = {
     { id: 'deepseek-ai/deepseek-r1', label: 'DeepSeek R1' },
   ],
   blockrun: [
-    { id: 'auto', label: 'Auto (Live Free Model)' },
+    { id: 'auto', label: 'BlockRun Auto (Free No Key)' },
     { id: 'nvidia/nemotron-3-ultra-550b', label: 'Nemotron 3 Ultra 550B (Free)' },
     { id: 'nvidia/nemotron-3-super-120b', label: 'Nemotron 3.5 Super 120B (Free)' },
     { id: 'thinkingmachines/inkling-2-small', label: 'Inkling 2 Small (Free)' },
@@ -129,8 +141,8 @@ export async function getAiConfig() {
     const saved = config.providers?.[id] || {};
     const entry = entries.find((item) => item.provider === id) || null;
     if (id === 'cloudflare') {
-      const apiKey = process.env.CLOUDFLARE_API_KEY || '';
-      const accountId = process.env.CLOUDFLARE_ACCOUNT_ID || '';
+      const apiKey = process.env.CF_API_TOKEN || process.env.CLOUDFLARE_API_KEY || '';
+      const accountId = process.env.CF_ACCOUNT_ID || process.env.CLOUDFLARE_ACCOUNT_ID || '';
       const configured = Boolean(apiKey && accountId);
       providers.cloudflare = {
         apiKey,

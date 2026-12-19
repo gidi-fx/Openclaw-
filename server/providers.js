@@ -115,15 +115,26 @@ export async function resolveTarget(preferredProvider) {
   return { ai, provider: 'blockrun', model: 'auto', apiKey: '' };
 }
 
+function flattenContent(content) {
+  if (typeof content === 'string') return content;
+  if (Array.isArray(content)) {
+    return content.map((c) => (typeof c === 'string' ? c : c?.text || JSON.stringify(c))).join('\n');
+  }
+  if (content && typeof content === 'object') {
+    return content.text || JSON.stringify(content);
+  }
+  return String(content || '');
+}
+
 function toOpenAiMessages(system, messages) {
-  const out = system ? [{ role: 'system', content: system }] : [];
+  const out = system ? [{ role: 'system', content: flattenContent(system) }] : [];
   for (const turn of messages) {
     if (turn.role === 'user') {
-      out.push({ role: 'user', content: turn.content });
+      out.push({ role: 'user', content: flattenContent(turn.content) });
       continue;
     }
     if (turn.role !== 'assistant') continue;
-    const msg = { role: 'assistant', content: turn.content || null };
+    const msg = { role: 'assistant', content: turn.content ? flattenContent(turn.content) : null };
     if (turn.toolCalls?.length) {
       msg.tool_calls = turn.toolCalls.map((call) => ({
         id: call.id,
@@ -133,7 +144,7 @@ function toOpenAiMessages(system, messages) {
     }
     out.push(msg);
     for (const result of turn.toolResults || []) {
-      out.push({ role: 'tool', tool_call_id: result.id, content: result.content });
+      out.push({ role: 'tool', tool_call_id: result.id, content: flattenContent(result.content) });
     }
   }
   return out;
@@ -211,8 +222,7 @@ async function callBlockRun({ model, system, messages, tools }) {
     } catch (err) {
       lastErr = err;
       console.warn(`[blockrun] model "${candidate}" failed (${err.status || 'err'}): ${err.message.slice(0, 180)}`);
-      // Retry next free model on unknown model (400), capacity exhausted (429), or transient server error (5xx)
-      if (err.status === 400 || err.status === 429 || (err.status >= 500 && err.status < 600)) {
+      if (err.status === 400 || err.status === 429 || err.status === 410 || (err.status >= 500 && err.status < 600)) {
         continue;
       }
       throw err;
@@ -230,10 +240,10 @@ async function callOpenAiCompatible({ provider, model, apiKey, baseUrl, system, 
   let effectiveBase = baseUrl || '';
 
   if (provider === 'cloudflare') {
-    effectiveKey = process.env.CLOUDFLARE_API_KEY || effectiveKey;
-    effectiveBase = process.env.CLOUDFLARE_ACCOUNT_ID || effectiveBase;
+    effectiveKey = process.env.CF_API_TOKEN || process.env.CLOUDFLARE_API_KEY || effectiveKey;
+    effectiveBase = process.env.CF_ACCOUNT_ID || process.env.CLOUDFLARE_ACCOUNT_ID || effectiveBase;
     if (!effectiveBase || !effectiveKey) {
-      const err = new Error('Cloudflare backend credentials are missing. Set CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_KEY on the server.');
+      const err = new Error('Cloudflare backend credentials are missing. Set CF_ACCOUNT_ID and CF_API_TOKEN (or CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_KEY) on the server.');
       err.status = 400;
       throw err;
     }
@@ -246,20 +256,19 @@ async function callOpenAiCompatible({ provider, model, apiKey, baseUrl, system, 
     }
   }
 
-  const modelToSend = normalizeModelForProvider(provider, model);
-  const body = {
-    model: modelToSend,
+  const modelToSend = normalizeModelForProvider(provider, model) || (provider === 'cloudflare' ? PROVIDER_MODELS.cloudflare[0].id : PROVIDER_MODELS.nvidia[0].id);
+  const baseBody = {
     messages: toOpenAiMessages(system, messages),
     temperature: 0.3,
   };
 
   const limitedTools = Array.isArray(tools) ? tools.slice(0, 90) : [];
   if (limitedTools.length) {
-    body.tools = limitedTools.map((tool) => ({
+    baseBody.tools = limitedTools.map((tool) => ({
       type: 'function',
       function: { name: tool.name, description: tool.description, parameters: tool.parameters },
     }));
-    body.tool_choice = 'auto';
+    baseBody.tool_choice = 'auto';
   }
 
   const headers = {
@@ -268,33 +277,54 @@ async function callOpenAiCompatible({ provider, model, apiKey, baseUrl, system, 
   };
 
   const url = `${openAiBase(provider, effectiveBase)}/chat/completions`;
-  const data = await fetchJson(url, {
-    method: 'POST',
-    headers,
-    body: JSON.stringify(body),
-  });
 
-  const message = data.choices?.[0]?.message || {};
-  const toolCalls = (message.tool_calls || []).map((call) => {
-    let args = {};
+  // Try requested model first, then fallback across other models for that provider if 410 or 400/5xx occurs
+  const providerModelList = (PROVIDER_MODELS[provider] || []).map((m) => m.id);
+  const modelCandidates = [modelToSend, ...providerModelList.filter((m) => m !== modelToSend)];
+
+  let lastErr = null;
+  for (const candidate of modelCandidates) {
     try {
-      args = JSON.parse(call.function?.arguments || '{}');
-    } catch {
-      args = { raw: call.function?.arguments };
+      const body = { ...baseBody, model: candidate };
+      const data = await fetchJson(url, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(body),
+      });
+
+      const message = data.choices?.[0]?.message || {};
+      const toolCalls = (message.tool_calls || []).map((call) => {
+        let args = {};
+        try {
+          args = JSON.parse(call.function?.arguments || '{}');
+        } catch {
+          args = { raw: call.function?.arguments };
+        }
+        return { id: call.id || `call_${Math.random().toString(16).slice(2)}`, name: call.function?.name, args };
+      });
+
+      const text = typeof message.content === 'string'
+        ? message.content
+        : (typeof data.result?.response === 'string' ? data.result.response : '');
+
+      return {
+        model: data.model || candidate,
+        text,
+        toolCalls,
+        usage: { tokensIn: data.usage?.prompt_tokens || 0, tokensOut: data.usage?.completion_tokens || 0 },
+      };
+    } catch (err) {
+      lastErr = err;
+      console.warn(`[${provider}] model "${candidate}" failed (${err.status || 'err'}): ${err.message.slice(0, 180)}`);
+      // If 410 (deprecated), 400 (bad request / unknown model), or 5xx, try next model candidate in provider list
+      if (err.status === 410 || err.status === 400 || (err.status >= 500 && err.status < 600)) {
+        continue;
+      }
+      throw err;
     }
-    return { id: call.id || `call_${Math.random().toString(16).slice(2)}`, name: call.function?.name, args };
-  });
+  }
 
-  const text = typeof message.content === 'string'
-    ? message.content
-    : (typeof data.result?.response === 'string' ? data.result.response : '');
-
-  return {
-    model: data.model || modelToSend,
-    text,
-    toolCalls,
-    usage: { tokensIn: data.usage?.prompt_tokens || 0, tokensOut: data.usage?.completion_tokens || 0 },
-  };
+  throw lastErr || new Error(`All ${provider} models failed or returned deprecated/error statuses.`);
 }
 
 export async function callProvider({ provider, model, apiKey, baseUrl, system, messages, tools }) {

@@ -218,14 +218,27 @@ async function loadChat() {
       if (!items.some((s) => s.id === MAIN_SESSION)) items.unshift({ id: MAIN_SESSION, title: 'Main session', messageCount: 0 });
       select.innerHTML = items.map((s) => `<option value="${esc(s.id)}" ${s.id === state.sessionId ? 'selected' : ''}>${esc(s.title || s.id)} (${s.messageCount || 0})</option>`).join('');
     }
-    const modelSelect = $('#model-select');
-    if (modelSelect) {
+    const providerSelect = $('#chat-provider-select');
+    const modelSelect = $('#chat-model-select');
+    if (providerSelect && modelSelect) {
       const fallbackPresets = {
         cloudflare: [
+          { id: '@cf/ibm-granite/granite-4.0-h-micro', label: 'IBM Granite 4.0 H Micro' },
+          { id: '@cf/meta/llama-3.2-1b-instruct', label: 'Llama 3.2 1B Instruct' },
+          { id: '@cf/meta/llama-3.1-8b-instruct-fp8-fast', label: 'Llama 3.1 8B Instruct Fast' },
+          { id: '@cf/meta/llama-3.2-11b-vision-instruct', label: 'Llama 3.2 11B Vision Instruct' },
+          { id: '@cf/meta/llama-3.2-3b-instruct', label: 'Llama 3.2 3B Instruct' },
+          { id: '@cf/qwen/qwen3-30b-a3b-fp8', label: 'Qwen 3 30B A3B FP8' },
+          { id: '@cf/zai-org/glm-4.7-flash', label: 'Zai GLM 4.7 Flash' },
+          { id: '@cf/google/gemma-4-26b-a4b-it', label: 'Google Gemma 4 26B' },
+          { id: '@cf/openai/gpt-oss-20b', label: 'GPT OSS 20B' },
+          { id: '@cf/meta/llama-4-scout-17b-16e-instruct', label: 'Llama 4 Scout 17B' },
+          { id: '@cf/meta/llama-3.1-70b-instruct-fp8-fast', label: 'Llama 3.1 70B Fast' },
           { id: '@cf/meta/llama-3.3-70b-instruct-fp8-fast', label: 'Llama 3.3 70B Fast' },
-          { id: '@cf/deepseek-ai/deepseek-r1-distill-qwen-32b', label: 'DeepSeek R1 32B' },
-          { id: '@cf/meta/llama-3.1-8b-instruct', label: 'Llama 3.1 8B' },
-          { id: '@cf/qwen/qwen2.5-coder-32b-instruct', label: 'Qwen 2.5 Coder 32B' },
+          { id: '@cf/mistralai/mistral-small-3.1-24b-instruct', label: 'Mistral Small 3.1 24B' },
+          { id: '@cf/qwen/qwen3.8-27b', label: 'Qwen 3.8 27B' },
+          { id: '@cf/nvidia/nemotron-3-120b-a12b', label: 'Nvidia Nemotron 3 120B' },
+          { id: '@cf/moonshotai/kimi-k2.5', label: 'Moonshot Kimi K2.5' },
         ],
         nvidia: [
           { id: 'nvidia/llama-3.1-nemotron-70b-instruct', label: 'Nemotron 70B Instruct' },
@@ -235,39 +248,41 @@ async function loadChat() {
           { id: 'deepseek-ai/deepseek-r1', label: 'DeepSeek R1' },
         ],
         blockrun: [
-          { id: 'auto', label: 'BlockRun Auto (No Key)' },
+          { id: 'auto', label: 'BlockRun Auto (Free No Key)' },
           { id: 'nvidia/nemotron-3-ultra-550b', label: 'Nemotron 3 Ultra 550B (Free)' },
           { id: 'nvidia/nemotron-3-super-120b', label: 'Nemotron 3.5 Super 120B (Free)' },
           { id: 'thinkingmachines/inkling-2-small', label: 'Inkling 2 Small (Free)' },
         ],
       };
       const presetMap = models.presets || fallbackPresets;
-      const blockrunOptions = (presetMap.blockrun || fallbackPresets.blockrun).map((m) => ({
-        value: `blockrun/${m.id}`,
-        label: m.id === 'auto' ? 'BlockRun Auto (No Key)' : `BlockRun · ${m.label}`,
-      }));
-      const presetOptions = [
-        ...(presetMap.cloudflare || fallbackPresets.cloudflare).map((m) => ({
-          value: `cloudflare/${m.id}`,
-          label: `Cloudflare · ${m.label}`,
-        })),
-        ...(presetMap.nvidia || fallbackPresets.nvidia).map((m) => ({
-          value: `nvidia/${m.id}`,
-          label: `NVIDIA · ${m.label}`,
-        })),
-      ];
-      const allowedProviders = new Set(['cloudflare', 'nvidia', 'blockrun']);
-      const configured = (models.models || []).filter((m) => allowedProviders.has(m.provider) && m.configured);
       const current = session.model || (models.defaultModel ? `${models.defaultProvider}/${models.defaultModel}` : 'blockrun/auto');
-      const allStaticValues = new Set([...blockrunOptions, ...presetOptions].map((p) => p.value));
-      const matchedStatic = allStaticValues.has(current);
+      let [currProv, currMod] = current.includes('/') ? current.split('/') : ['blockrun', current];
+      if (!['blockrun', 'nvidia', 'cloudflare'].includes(currProv)) currProv = 'blockrun';
 
-      const blockrunHtml = `<optgroup label="BlockRun (No Key)">${blockrunOptions.map((p) => `<option value="${esc(p.value)}" ${p.value === current ? 'selected' : ''}>${esc(p.label)}</option>`).join('')}</optgroup>`;
-      const presetsHtml = `<optgroup label="Preset Models">${presetOptions.map((p) => `<option value="${esc(p.value)}" ${p.value === current ? 'selected' : ''}>${esc(p.label)}</option>`).join('')}</optgroup>`;
-      const savedHtml = configured.length
-        ? `<optgroup label="Saved Models">${configured.map((m) => `<option value="${esc(m.value)}" ${!matchedStatic && m.value === current ? 'selected' : ''}>${esc(m.displayName || `${m.label} · ${m.model}`)}${m.isDefault ? ' (default)' : ''}</option>`).join('')}</optgroup>`
-        : '';
-      modelSelect.innerHTML = blockrunHtml + presetsHtml + savedHtml;
+      providerSelect.value = currProv;
+
+      const updateModelDropdown = (prov) => {
+        let list = [];
+        if (prov === 'blockrun') list = presetMap.blockrun || fallbackPresets.blockrun;
+        else if (prov === 'nvidia') list = presetMap.nvidia || fallbackPresets.nvidia;
+        else if (prov === 'cloudflare') list = presetMap.cloudflare || fallbackPresets.cloudflare;
+
+        modelSelect.innerHTML = list.map((m) => {
+          const val = `${prov}/${m.id}`;
+          const isSelected = val === current || m.id === currMod || (prov === 'blockrun' && m.id === 'auto' && currMod === 'auto');
+          return `<option value="${esc(val)}" ${isSelected ? 'selected' : ''}>${esc(m.label || m.id)}</option>`;
+        }).join('');
+      };
+
+      updateModelDropdown(currProv);
+
+      providerSelect.onchange = () => {
+        updateModelDropdown(providerSelect.value);
+        switchModel(modelSelect.value);
+      };
+      modelSelect.onchange = () => {
+        switchModel(modelSelect.value);
+      };
     }
   } catch (err) {
     const log = $('#chat-log');
