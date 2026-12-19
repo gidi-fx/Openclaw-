@@ -1,5 +1,3 @@
-import fetch from 'node-fetch';
-
 const recentEmails = new Map(); // key: `${kind}:${to}`, value: timestamp
 
 function maskEmail(email) {
@@ -60,7 +58,7 @@ export async function sendBrevoEmail({ to, subject, htmlContent, textContent, ki
           'content-type': 'application/json',
         },
         body: JSON.stringify(payload),
-        timeout: 15000,
+        signal: AbortSignal.timeout(15000),
       });
 
       lastStatus = res.status;

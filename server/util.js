@@ -112,11 +112,37 @@ const PRICES = {
   'gpt-4o-mini': [0.15, 0.6],
   'gemini-2.5-flash': [0.3, 2.5],
   'gemini-2.0-flash': [0.1, 0.4],
+  // Cloudflare Workers AI approximate cost per 1M tokens ($0.011 / 1000 neurons)
+  'granite-4.0-h-micro': [0.02, 0.11],
+  'llama-3.2-1b-instruct': [0.03, 0.2],
+  'llama-3.2-3b-instruct': [0.05, 0.34],
+  'llama-3.1-8b-instruct-fp8-fast': [0.045, 0.38],
+  'llama-3.2-11b-vision-instruct': [0.05, 0.68],
+  'qwen3-30b-a3b-fp8': [0.05, 0.34],
+  'glm-4.7-flash': [0.06, 0.40],
+  'gemma-4-26b-a4b-it': [0.10, 0.40],
+  'gpt-oss-20b': [0.20, 0.30],
+  'llama-4-scout-17b-16e-instruct': [0.27, 0.85],
+  'llama-3.1-70b-instruct-fp8-fast': [0.29, 2.25],
+  'llama-3.3-70b-instruct-fp8-fast': [0.29, 2.25],
+  'mistral-small-3.1-24b-instruct': [0.35, 0.56],
+  'qwen3.8-27b': [0.25, 0.90],
+  'nemotron-3-120b-a12b': [0.40, 1.50],
+  'kimi-k2.5': [0.60, 2.50],
+  // NVIDIA NIM
+  'llama-3.1-nemotron-70b-instruct': [0.30, 0.90],
+  'llama-3.1-nemotron-ultra-253b': [0.60, 1.80],
+  'nemotron-3-nano-30b-a3b': [0.05, 0.20],
+  'llama-3.3-70b-instruct': [0.30, 0.90],
+  'deepseek-r1': [0.55, 2.19],
 };
 
 export function estimateCost(model, tokensIn, tokensOut) {
   const key = String(model || '').replace(/^.*\//, '');
-  const price = PRICES[key];
+  let price = PRICES[key];
+  if (!price && String(model || '').startsWith('@cf/')) {
+    price = [0.25, 1.0]; // Conservative fallback estimate for Cloudflare models
+  }
   if (!price) return 0;
   return ((tokensIn || 0) * price[0] + (tokensOut || 0) * price[1]) / 1_000_000;
 }

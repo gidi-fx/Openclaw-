@@ -1,5 +1,4 @@
 import crypto from 'node:crypto';
-import { dbEnabled, dbQuery } from './db.js';
 import { loadDoc, saveDoc } from './store.js';
 import { sendBrevoEmail } from './email.js';
 import { nowIso } from './util.js';
