@@ -1,5 +1,5 @@
 import { PROVIDER_IDS, PROVIDER_MODELS, getAiConfig } from './config.js';
-import { fetchJson } from './util.js';
+import { fetchJson, sleep } from './util.js';
 
 export const NVIDIA_BASE = 'https://integrate.api.nvidia.com/v1';
 export const NVIDIA_MODELS = PROVIDER_MODELS.nvidia.map((m) => m.id);
@@ -12,6 +12,10 @@ export const BLOCKRUN_FREE_MODELS = [
 ];
 
 export const CLOUDFLARE_BASE = 'https://api.cloudflare.com/client/v4/accounts';
+
+const REQUEST_MAX_TOKENS = Number(process.env.AGENT_MAX_TOKENS) || 1200;
+const RETRY_BACKOFF_MS = Number(process.env.AGENT_RETRY_BACKOFF_MS) || 1500;
+const MAX_FALLBACK_CANDIDATES = Math.max(1, Number(process.env.AGENT_MAX_FALLBACK_MODELS) || 2);
 
 const CLOUDFLARE_MODEL_ALIASES = {
   '@cf/meta/llama-3.3-70b-instruct': '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
@@ -50,6 +54,20 @@ export async function getBlockRunFreeModels() {
     console.warn(`[blockrun] Failed to refresh free model list: ${err.message}`);
   }
   return [...BLOCKRUN_FREE_MODELS];
+}
+
+/** True when the BlockRun model is in the free pool (or "auto" picks from it). */
+export function isFreeBlockRunModel(model) {
+  const m = String(model || '').trim();
+  if (!m || ['auto', 'default', 'undefined', 'null'].includes(m.toLowerCase())) return true;
+  if (BLOCKRUN_FREE_MODELS.includes(m)) return true;
+  return blockrunCache.ids.includes(m);
+}
+
+/** Paid providers and paid models must respect the daily spending cap. */
+export function isPaidModel(provider, model) {
+  if (provider === 'blockrun') return !isFreeBlockRunModel(model);
+  return provider === 'nvidia' || provider === 'cloudflare';
 }
 
 export function pickProviderAndModel() {
@@ -168,25 +186,67 @@ function normalizeModelForProvider(provider, model) {
   return raw;
 }
 
-async function callBlockRun({ model, system, messages, tools }) {
+async function postChat(url, headers, body) {
+  return fetchJson(url, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(body),
+  });
+}
+
+/** One retry with backoff on HTTP 429 only. Other errors go back to the caller. */
+async function postChatWithRetry(url, headers, body) {
+  try {
+    return await postChat(url, headers, body);
+  } catch (err) {
+    if (err.status !== 429) throw err;
+    console.warn(`[ai] HTTP 429 from ${new URL(url).host}. Waiting ${RETRY_BACKOFF_MS}ms, then one retry.`);
+    await sleep(RETRY_BACKOFF_MS);
+    return postChat(url, headers, body);
+  }
+}
+
+/** Only HTTP 5xx may move to the next model candidate. 400/410/401/403/429 never fall back. */
+function canFallback(err) {
+  return err.status >= 500 && err.status < 600;
+}
+
+function parseCompletion(data, candidate) {
+  const message = data.choices?.[0]?.message || {};
+  const toolCalls = (message.tool_calls || []).map((call) => {
+    let args = {};
+    try {
+      args = JSON.parse(call.function?.arguments || '{}');
+    } catch {
+      args = { raw: call.function?.arguments };
+    }
+    return { id: call.id || `call_${Math.random().toString(16).slice(2)}`, name: call.function?.name, args };
+  });
+  return {
+    model: data.model || candidate,
+    text: typeof message.content === 'string' ? message.content : '',
+    toolCalls,
+    usage: { tokensIn: data.usage?.prompt_tokens || 0, tokensOut: data.usage?.completion_tokens || 0 },
+  };
+}
+
+async function callBlockRun({ model, system, messages, tools, maxTokens }) {
   const freeModels = await getBlockRunFreeModels();
   const requested = String(model || '').trim();
+  const autoRequest = !requested || ['auto', 'default', 'undefined', 'null'].includes(requested.toLowerCase());
   const candidates = [];
-  if (requested && !['auto', 'default', 'undefined', 'null'].includes(requested.toLowerCase())) {
-    candidates.push(requested);
-  }
+  if (!autoRequest) candidates.push(requested);
   for (const id of freeModels) {
     if (!candidates.includes(id)) candidates.push(id);
   }
-  if (!candidates.length) {
-    candidates.push(...BLOCKRUN_FREE_MODELS);
-  }
+  if (!candidates.length) candidates.push(...BLOCKRUN_FREE_MODELS);
 
   const baseBody = {
     messages: toOpenAiMessages(system, messages),
     temperature: 0.7,
+    max_tokens: Number(maxTokens) || REQUEST_MAX_TOKENS,
   };
-  const limitedTools = Array.isArray(tools) ? tools.slice(0, 90) : [];
+  const limitedTools = Array.isArray(tools) ? tools.slice(0, 24) : [];
   if (limitedTools.length) {
     baseBody.tools = limitedTools.map((tool) => ({
       type: 'function',
@@ -196,44 +256,27 @@ async function callBlockRun({ model, system, messages, tools }) {
   }
 
   let lastErr = null;
-  for (const candidate of candidates) {
+  for (const candidate of candidates.slice(0, MAX_FALLBACK_CANDIDATES)) {
     try {
-      const data = await fetchJson(`${BLOCKRUN_BASE}/chat/completions`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ...baseBody, model: candidate }),
-      });
-      const message = data.choices?.[0]?.message || {};
-      const toolCalls = (message.tool_calls || []).map((call) => {
-        let args = {};
-        try {
-          args = JSON.parse(call.function?.arguments || '{}');
-        } catch {
-          args = { raw: call.function?.arguments };
-        }
-        return { id: call.id || `call_${Math.random().toString(16).slice(2)}`, name: call.function?.name, args };
-      });
-      return {
-        model: data.model || candidate,
-        text: typeof message.content === 'string' ? message.content : '',
-        toolCalls,
-        usage: { tokensIn: data.usage?.prompt_tokens || 0, tokensOut: data.usage?.completion_tokens || 0 },
-      };
+      const data = await postChatWithRetry(
+        `${BLOCKRUN_BASE}/chat/completions`,
+        { 'Content-Type': 'application/json' },
+        { ...baseBody, model: candidate },
+      );
+      return parseCompletion(data, candidate);
     } catch (err) {
       lastErr = err;
       console.warn(`[blockrun] model "${candidate}" failed (${err.status || 'err'}): ${err.message.slice(0, 180)}`);
-      if (err.status === 400 || err.status === 429 || err.status === 410 || (err.status >= 500 && err.status < 600)) {
-        continue;
-      }
+      if (canFallback(err)) continue;
       throw err;
     }
   }
   throw lastErr || new Error('All BlockRun free models are currently at capacity. Try again shortly or switch to Cloudflare/NVIDIA.');
 }
 
-async function callOpenAiCompatible({ provider, model, apiKey, baseUrl, system, messages, tools }) {
+async function callOpenAiCompatible({ provider, model, apiKey, baseUrl, system, messages, tools, maxTokens }) {
   if (provider === 'blockrun') {
-    return callBlockRun({ model, system, messages, tools });
+    return callBlockRun({ model, system, messages, tools, maxTokens });
   }
 
   let effectiveKey = apiKey || '';
@@ -260,9 +303,10 @@ async function callOpenAiCompatible({ provider, model, apiKey, baseUrl, system, 
   const baseBody = {
     messages: toOpenAiMessages(system, messages),
     temperature: 0.3,
+    max_tokens: Number(maxTokens) || REQUEST_MAX_TOKENS,
   };
 
-  const limitedTools = Array.isArray(tools) ? tools.slice(0, 90) : [];
+  const limitedTools = Array.isArray(tools) ? tools.slice(0, 24) : [];
   if (limitedTools.length) {
     baseBody.tools = limitedTools.map((tool) => ({
       type: 'function',
@@ -280,46 +324,24 @@ async function callOpenAiCompatible({ provider, model, apiKey, baseUrl, system, 
 
   // Try requested model first, then fallback across other models for that provider if 410 or 400/5xx occurs
   const providerModelList = (PROVIDER_MODELS[provider] || []).map((m) => m.id);
-  const modelCandidates = [modelToSend, ...providerModelList.filter((m) => m !== modelToSend)];
+  const modelCandidates = [modelToSend, ...providerModelList.filter((m) => m !== modelToSend)]
+    .slice(0, MAX_FALLBACK_CANDIDATES);
 
   let lastErr = null;
   for (const candidate of modelCandidates) {
     try {
       const body = { ...baseBody, model: candidate };
-      const data = await fetchJson(url, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify(body),
-      });
-
-      const message = data.choices?.[0]?.message || {};
-      const toolCalls = (message.tool_calls || []).map((call) => {
-        let args = {};
-        try {
-          args = JSON.parse(call.function?.arguments || '{}');
-        } catch {
-          args = { raw: call.function?.arguments };
-        }
-        return { id: call.id || `call_${Math.random().toString(16).slice(2)}`, name: call.function?.name, args };
-      });
-
-      const text = typeof message.content === 'string'
-        ? message.content
-        : (typeof data.result?.response === 'string' ? data.result.response : '');
-
-      return {
-        model: data.model || candidate,
-        text,
-        toolCalls,
-        usage: { tokensIn: data.usage?.prompt_tokens || 0, tokensOut: data.usage?.completion_tokens || 0 },
-      };
+      const data = await postChatWithRetry(url, headers, body);
+      const result = parseCompletion(data, candidate);
+      if (typeof data.choices?.[0]?.message?.content !== 'string' && typeof data.result?.response === 'string') {
+        result.text = data.result.response;
+      }
+      return result;
     } catch (err) {
       lastErr = err;
       console.warn(`[${provider}] model "${candidate}" failed (${err.status || 'err'}): ${err.message.slice(0, 180)}`);
-      // If 410 (deprecated), 400 (bad request / unknown model), or 5xx, try next model candidate in provider list
-      if (err.status === 410 || err.status === 400 || (err.status >= 500 && err.status < 600)) {
-        continue;
-      }
+      // Only 5xx may try the next model. Never retry or fall back on 400, 410, 401, 403 or 429.
+      if (canFallback(err)) continue;
       throw err;
     }
   }
@@ -327,13 +349,13 @@ async function callOpenAiCompatible({ provider, model, apiKey, baseUrl, system, 
   throw lastErr || new Error(`All ${provider} models failed or returned deprecated/error statuses.`);
 }
 
-export async function callProvider({ provider, model, apiKey, baseUrl, system, messages, tools }) {
+export async function callProvider({ provider, model, apiKey, baseUrl, system, messages, tools, maxTokens }) {
   if (!PROVIDER_IDS.includes(provider)) {
     const err = new Error(`Unsupported provider "${provider}". Choose cloudflare, nvidia, or blockrun.`);
     err.status = 400;
     throw err;
   }
-  return callOpenAiCompatible({ provider, model, apiKey, baseUrl, system, messages, tools });
+  return callOpenAiCompatible({ provider, model, apiKey, baseUrl, system, messages, tools, maxTokens });
 }
 
 /** Send one tiny message to test the provider and model. */
