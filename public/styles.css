@@ -651,6 +651,9 @@ details.panel[open] summary { margin-bottom: 12px; }
   border-radius: 10px;
   padding: 11px 14px;
   font-size: 13px;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  overflow-x: hidden;
 }
 .notice.red {
   border-color: rgba(239, 68, 68, 0.35);
