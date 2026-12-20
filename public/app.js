@@ -1318,7 +1318,6 @@ function providersPanel(cfg) {
 
 const SETTINGS_TABS = [
   ['providers', 'AI Providers'],
-  ['password-notice', 'Password Notice'],
   ['mcp', 'MCP Servers'],
   ['gateway', 'Gateway'],
 ];
@@ -1459,118 +1458,6 @@ function bindMcpTab() {
       toast(err.message, true);
       button.disabled = false;
       button.textContent = 'Add server';
-    }
-  });
-}
-
-function passwordNoticePanel(settings) {
-  const defaultSub = 'Your GIDIX password was changed';
-  const defaultMsg = 'Hello {{user_name}}, your password was successfully changed on {{date_time}}. If this wasn\'t you, please reset it right away and contact support.\n\nReset link: {{reset_link}}';
-  const sub = settings?.subject || defaultSub;
-  const msg = settings?.message || defaultMsg;
-  const enabled = settings?.enabled !== false;
-
-  return `<div class="stack">
-    <div class="card">
-      <div class="row between" style="margin-bottom:10px">
-        <h2 style="margin:0">Password Changed Notice</h2>
-        <label class="row" style="gap:6px;cursor:pointer">
-          <input type="checkbox" id="pn-enabled" ${enabled ? 'checked' : ''} style="width:auto" /> Enable notice email
-        </label>
-      </div>
-      <p class="muted small" style="margin:0 0 14px">Customize the email sent to users when their password is successfully changed or reset.</p>
-      <form id="pn-form" class="stack">
-        <div class="field">
-          <label>Email Subject</label>
-          <input id="pn-subject" value="${esc(sub)}" required />
-        </div>
-        <div class="field">
-          <label>Message Body (Placeholders: <code>{{date_time}}</code>, <code>{{user_name}}</code>, <code>{{reset_link}}</code>)</label>
-          <textarea id="pn-message" rows="5" required>${esc(msg)}</textarea>
-        </div>
-        <div class="card" style="background:var(--bg-soft);margin-top:8px">
-          <h3 style="font-size:13px;margin:0 0 6px">Live Preview</h3>
-          <div id="pn-preview" style="font-size:13px;white-space:pre-wrap;line-height:1.5;color:var(--text);"></div>
-        </div>
-        <div class="row" style="margin-top:12px;gap:8px">
-          <button type="submit" class="btn primary">Save Changes</button>
-          <button type="button" class="btn" id="pn-reset-default">Reset to defaults</button>
-          <button type="button" class="btn ghost" id="pn-test-email">Send test email</button>
-        </div>
-        <div id="pn-result" class="muted small" style="margin-top:6px"></div>
-      </form>
-    </div>
-  </div>`;
-}
-
-async function bindPasswordNoticeTab() {
-  let settings = {};
-  try {
-    settings = await api('/api/admin/password-changed-settings');
-  } catch {
-    // defaults
-  }
-  const subInput = $('#pn-subject');
-  const msgInput = $('#pn-message');
-  const enabledInput = $('#pn-enabled');
-  const previewDiv = $('#pn-preview');
-  const resultDiv = $('#pn-result');
-
-  if (subInput && msgInput) {
-    if (settings.subject) subInput.value = settings.subject;
-    if (settings.message) msgInput.value = settings.message;
-    if (settings.enabled != null) enabledInput.checked = settings.enabled;
-  }
-
-  const updatePreview = () => {
-    if (!msgInput || !previewDiv) return;
-    const sample = msgInput.value
-      .replace(/{{user_name}}/g, 'Alex Smith')
-      .replace(/{{date_time}}/g, new Date().toUTCString())
-      .replace(/{{reset_link}}/g, location.origin + '/#/reset-password');
-    previewDiv.textContent = sample;
-  };
-
-  updatePreview();
-  msgInput?.addEventListener('input', updatePreview);
-
-  $('#pn-reset-default')?.addEventListener('click', () => {
-    if (subInput) subInput.value = 'Your GIDIX password was changed';
-    if (msgInput) msgInput.value = 'Hello {{user_name}}, your password was successfully changed on {{date_time}}. If this wasn\'t you, please reset it right away and contact support.\n\nReset link: {{reset_link}}';
-    if (enabledInput) enabledInput.checked = true;
-    updatePreview();
-    toast('Reset to default template.');
-  });
-
-  $('#pn-test-email')?.addEventListener('click', async () => {
-    if (resultDiv) resultDiv.textContent = 'Sending test email...';
-    try {
-      await api('/api/admin/password-changed-test', { method: 'POST', body: {} });
-      if (resultDiv) resultDiv.textContent = 'Test email sent successfully!';
-      toast('Test email sent to admin.');
-    } catch (err) {
-      if (resultDiv) resultDiv.textContent = `Error: ${err.message}`;
-      toast(err.message, true);
-    }
-  });
-
-  $('#pn-form')?.addEventListener('submit', async (e) => {
-    e.preventDefault();
-    if (resultDiv) resultDiv.textContent = 'Saving...';
-    try {
-      await api('/api/admin/password-changed-settings', {
-        method: 'PUT',
-        body: {
-          subject: subInput.value.trim(),
-          message: msgInput.value.trim(),
-          enabled: enabledInput.checked,
-        },
-      });
-      if (resultDiv) resultDiv.textContent = 'Saved successfully!';
-      toast('Password changed notice settings saved.');
-    } catch (err) {
-      if (resultDiv) resultDiv.textContent = `Error: ${err.message}`;
-      toast(err.message, true);
     }
   });
 }
@@ -1732,9 +1619,7 @@ async function mountSettings() {
       ? mcpSettingsPanel(mcp)
       : tab === 'gateway'
         ? gatewayPanel(cfg, mcp)
-        : tab === 'password-notice'
-          ? passwordNoticePanel(null)
-          : providersPanel(cfg);
+        : providersPanel(cfg);
     body.innerHTML = `<div class="tabs">${SETTINGS_TABS.map(([id, label]) => `<button data-tab="${id}" class="${id === tab ? 'active' : ''}">${label}</button>`).join('')}</div>${content}`;
     $$('[data-tab]').forEach((button) => button.addEventListener('click', () => {
       state.settingsTab = button.dataset.tab;
@@ -1742,7 +1627,6 @@ async function mountSettings() {
     }));
     if (tab === 'providers') bindProvidersForm(cfg);
     if (tab === 'mcp') bindMcpTab();
-    if (tab === 'password-notice') await bindPasswordNoticeTab();
   } catch (err) {
     body.innerHTML = `<div class="notice red">${esc(err.message)}</div>`;
   }
