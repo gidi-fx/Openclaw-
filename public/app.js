@@ -104,7 +104,7 @@ function ago(iso) {
 function statusBadge(status) {
   const map = { connected: 'green', online: 'green', ok: 'green', qr: 'yellow', connecting: 'yellow', reconnecting: 'yellow', demo: 'yellow', idle: 'yellow', error: 'red', offline: 'red', stopped: 'red', logged_out: 'red', not_installed: 'red' };
   const cls = map[status] || '';
-  return `<span class="badge ${cls}">${esc(status)}</span>`;
+  return `<span class="badge ${cls}"><span class="status-dot ${cls}"></span>${esc(status)}</span>`;
 }
 
 function stopTimers() {
@@ -134,7 +134,7 @@ function setChrome() {
     pill.classList.add('hidden');
   }
   const side = $('#side-status');
-  side.innerHTML = `<span class="dot ${demo ? 'yellow' : 'green'}"></span><span>${demo ? 'Demo mode' : 'Gateway online'}</span>`;
+  side.innerHTML = `<span class="status-dot ${demo ? 'yellow' : 'green'}"></span><span>${demo ? 'Demo mode' : 'Gateway online'}</span>`;
   const version = $('#side-version');
   if (version && state.overview?.gateway?.version) version.textContent = `v${state.overview.gateway.version}`;
 }
@@ -171,6 +171,9 @@ async function refreshOverview() {
 }
 
 /* ============================== CHAT ============================== */
+const USER_AVATAR_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>';
+const BOT_AVATAR_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2L4 6v6c0 5.5 3.4 10.3 8 12 4.6-1.7 8-6.5 8-12V6l-8-4z"/><path d="M9.5 12.5L11 14l3.5-4"/></svg>';
+
 function messageHtml(msg) {
   const isUser = msg.role === 'user';
   const trace = msg.toolTrace?.length
@@ -178,7 +181,7 @@ function messageHtml(msg) {
     : '';
   const meta = !isUser && msg.provider ? `<div class="meta">${esc(msg.provider)} · ${esc(msg.model)}</div>` : '';
   return `<div class="msg ${isUser ? 'user' : 'assistant'}">
-    <div class="avatar">${isUser ? '🙂' : '🦞'}</div>
+    <div class="avatar">${isUser ? USER_AVATAR_SVG : BOT_AVATAR_SVG}</div>
     <div class="bubble">${isUser ? `<p>${esc(msg.content)}</p>` : md(msg.content)}${trace}${meta}</div>
   </div>`;
 }
@@ -187,16 +190,34 @@ function renderChatLog() {
   const log = $('#chat-log');
   if (!log) return;
   if (!state.messages.length) {
-    log.innerHTML = `<div class="empty">
-      <div style="font-size:34px;margin-bottom:10px">🦞</div>
-      <p><b>Your claw is ready.</b></p>
-      <p class="small">It can run shell commands, use files, browse the web, remember things and call HexStrike tools.<br/>Type <code>/model blockrun/auto</code> to use free auto routing. Type <code>/help</code> for commands.</p>
+    log.innerHTML = `<div class="chat-welcome">
+      <div class="chat-welcome-head">
+        <h2>GIDIX OpenClaw Security &amp; AI Console</h2>
+        <p>Run shell commands, inspect files, browse targets, and invoke HexStrike MCP security scanners. Choose a provider above or start with a quick action.</p>
+      </div>
+      <div class="prompt-grid">
+        <button type="button" class="prompt-card" data-quick-prompt="Check open listening ports and running processes on this container.">
+          <strong>Port &amp; Process Audit</strong>
+          <span>Inspect active sockets and container services via shell tools.</span>
+        </button>
+        <button type="button" class="prompt-card" data-quick-prompt="Check the health of this gateway and show disk, memory, and HexStrike MCP status.">
+          <strong>Gateway System Health</strong>
+          <span>Check memory, disk usage, and HexStrike MCP connectivity.</span>
+        </button>
+        <button type="button" class="prompt-card" data-quick-prompt="/tools">
+          <strong>List Loaded Tools</strong>
+          <span>Show all native shell, Kali, and HexStrike MCP security tools.</span>
+        </button>
+      </div>
     </div>`;
+    $$('[data-quick-prompt]', log).forEach((btn) => {
+      btn.addEventListener('click', () => sendChat(btn.dataset.quickPrompt));
+    });
   } else {
     log.innerHTML = state.messages.map(messageHtml).join('');
   }
   if (state.sending) {
-    log.insertAdjacentHTML('beforeend', `<div class="msg assistant" id="typing"><div class="avatar">🦞</div><div class="bubble"><span class="typing"><i></i><i></i><i></i></span></div></div>`);
+    log.insertAdjacentHTML('beforeend', `<div class="msg assistant" id="typing"><div class="avatar">${BOT_AVATAR_SVG}</div><div class="bubble"><span class="typing"><i></i><i></i><i></i></span></div></div>`);
   }
   log.scrollTop = log.scrollHeight;
 }
@@ -256,7 +277,9 @@ async function loadChat() {
       };
       const presetMap = models.presets || fallbackPresets;
       const current = session.model || (models.defaultModel ? `${models.defaultProvider}/${models.defaultModel}` : 'blockrun/auto');
-      let [currProv, currMod] = current.includes('/') ? current.split('/') : ['blockrun', current];
+      const slashIdx = current.indexOf('/');
+      let currProv = slashIdx > 0 ? current.slice(0, slashIdx) : 'blockrun';
+      const currMod = slashIdx > 0 ? current.slice(slashIdx + 1) : current;
       if (!['blockrun', 'nvidia', 'cloudflare'].includes(currProv)) currProv = 'blockrun';
 
       providerSelect.value = currProv;
@@ -328,20 +351,23 @@ async function switchModel(value) {
 function pageChat() {
   return `<div class="chat-shell">
     <div class="chat-toolbar">
-      <select id="session-select" style="max-width:280px" title="Session"></select>
-      <select id="model-select" style="max-width:250px" title="Model"></select>
+      <select id="chat-provider-select" title="AI Provider">
+        <option value="blockrun">BlockRun (Free Auto, No Key)</option>
+        <option value="nvidia">NVIDIA NIM</option>
+        <option value="cloudflare">Cloudflare Workers AI</option>
+      </select>
+      <select id="chat-model-select" style="max-width:290px" title="Model"></select>
+      <select id="session-select" style="max-width:220px" title="Session"></select>
       <button id="new-session" class="btn small">+ New session</button>
-      <div class="spacer"></div>
-      <a class="btn small ghost" href="#/settings">AI Providers</a>
     </div>
     <div id="chat-log" class="chat-log"></div>
     <div class="suggestions" id="suggestions">
-      <button data-prompt="/status">/status</button>
-      <button data-prompt="List the tools you can use and what they do.">What can you do?</button>
-      <button data-prompt="Check the health of this gateway and show disk and memory use.">Check system health</button>
+      <button type="button" data-prompt="/status">Status</button>
+      <button type="button" data-prompt="What tools can you use?">Capabilities</button>
+      <button type="button" data-prompt="Check the health of this gateway and show disk and memory use.">System health</button>
     </div>
     <form class="composer" id="composer">
-      <textarea id="chat-input" rows="1" placeholder="Message your claw… (Enter to send, Shift+Enter for new line)"></textarea>
+      <textarea id="chat-input" rows="1" placeholder="Message OpenClaw… (Enter to send, Shift+Enter for new line)"></textarea>
       <button class="btn primary" type="submit" id="send-btn">Send</button>
     </form>
   </div>`;
@@ -356,7 +382,6 @@ async function mountChat() {
     state.sessionId = e.target.value;
     await loadChat();
   });
-  $('#model-select')?.addEventListener('change', (e) => switchModel(e.target.value));
   $('#new-session')?.addEventListener('click', async () => {
     try {
       const { session } = await api('/api/sessions', { method: 'POST', body: { title: 'New session' } });
@@ -1098,28 +1123,32 @@ async function mountTools() {
     body.innerHTML = `
       <div class="grid three">
         <div class="card"><h2>Total tools</h2><div class="metric">${data.count}</div><div class="muted small">${data.native.length} native · ${hexstrike.length} MCP · ${kali.filter((t) => t.installed).length} Kali</div></div>
-        <div class="card"><h2>HexStrike MCP</h2><div class="metric" style="font-size:18px">${statusBadge(data.mcp.connected ? 'online' : data.mcp.installed ? 'offline' : 'not_installed')}</div><div class="muted small wrap">${esc(data.mcp.lastError || (data.mcp.connected ? `${data.mcp.toolCount} tools on ${data.mcp.serverUrl}` : 'Not running'))}</div></div>
-        <div class="card"><h2>Recent calls</h2><div class="metric">${data.recent.length}</div><div class="muted small">Shown below</div></div>
+        <div class="card">
+          <div class="row between" style="margin-bottom:8px"><h2 style="margin:0">HexStrike MCP</h2>${statusBadge(data.mcp.connected ? 'online' : data.mcp.installed ? 'offline' : 'not_installed')}</div>
+          <div class="muted small wrap" style="margin-bottom:10px">${esc(data.mcp.lastError || (data.mcp.connected ? `${data.mcp.toolCount} tools · ${data.mcp.serverUrl}` : 'Not running'))}</div>
+          ${data.mcp.connected ? '' : '<button class="btn small primary" id="tools-connect-hex">Connect HexStrike</button>'}
+        </div>
+        <div class="card"><h2>Recent calls</h2><div class="metric">${data.recent.length}</div><div class="muted small">Recorded in audit log</div></div>
       </div>
-      ${data.env?.hint ? `<div class="notice red" style="margin-top:14px"><b>Why a tool is not installed</b><p style="margin:6px 0 0">${esc(data.env.hint)}</p></div>` : ''}
+      ${data.env?.hint ? `<div class="notice red" style="margin-top:14px"><b>Runtime notice</b><p style="margin:6px 0 0">${esc(data.env.hint)}</p></div>` : ''}
       <div class="card" style="margin-top:14px">
-        <h2>Runtime check</h2>
+        <h2>Runtime environment</h2>
         <table><tbody>
-          <tr><th>Tools found</th><td>${data.env?.toolsFound ?? 0} of ${kali.length}</td></tr>
-          <tr><th>Docker container</th><td>${data.env?.inContainer ? 'yes' : 'no'}</td></tr>
+          <tr><th>Kali binaries found</th><td>${data.env?.toolsFound ?? 0} of ${kali.length}</td></tr>
+          <tr><th>Container</th><td>${data.env?.inContainer ? 'Docker' : 'Host runtime'}</td></tr>
           <tr><th>Python 3</th><td class="mono small">${esc(data.env?.python || 'missing')}</td></tr>
-          <tr><th>HexStrike folder</th><td class="mono small">${esc(data.env?.hexstrikeInstalled ? data.env.hexstrikeDir : `${data.env?.hexstrikeDir || '/opt/hexstrike'} (missing)`)}</td></tr>
-          <tr><th>Node</th><td class="mono small">${esc(data.env?.nodeVersion || '')} ${esc(data.env?.platform || '')}</td></tr>
+          <tr><th>HexStrike path</th><td class="mono small">${esc(data.mcp?.path || data.env?.hexstrikeDir || '/opt/hexstrike')}</td></tr>
+          <tr><th>Node.js</th><td class="mono small">${esc(data.env?.nodeVersion || '')} ${esc(data.env?.platform || '')}</td></tr>
         </tbody></table>
       </div>
       <div class="card" style="margin-top:14px">
         <h2>Kali tools</h2>
-        <p class="muted small" style="margin:0 0 10px">Green dot = installed in this image. Click Run, enter a target, and read the output in the terminal view.</p>
+        <p class="muted small" style="margin:0 0 12px">Click Run, enter a target, and inspect output in the terminal modal.</p>
         <div class="grid two">${kali.map(kaliCard).join('')}</div>
       </div>
       <div class="card" style="margin-top:14px">
-        <h2>HexStrike tools ${hexstrike.length ? `(${hexstrike.length})` : ''}</h2>
-        ${hexstrike.length ? `<input id="tool-search" placeholder="Filter tools…" style="margin-bottom:12px" /><div id="hex-tools" class="grid two">${hexstrike.map(mcpToolCard).join('')}</div>` : `<div class="notice">HexStrike is not connected. ${esc(data.mcp.lastError || '')} Open Settings &gt; MCP Servers and click Connect HexStrike.</div>`}
+        <h2>HexStrike MCP tools ${hexstrike.length ? `(${hexstrike.length})` : ''}</h2>
+        ${hexstrike.length ? `<input id="tool-search" placeholder="Filter tools…" style="margin-bottom:12px" /><div id="hex-tools" class="grid two">${hexstrike.map(mcpToolCard).join('')}</div>` : `<div class="notice">HexStrike is disconnected. ${esc(data.mcp.lastError || '')} Click Connect HexStrike above or check Settings &gt; MCP Servers.</div>`}
       </div>
       <div class="card" style="margin-top:14px">
         <h2>Native tools</h2>
@@ -1130,6 +1159,33 @@ async function mountTools() {
         ${data.recent.length ? `<div style="overflow-x:auto"><table><thead><tr><th>Tool</th><th>Result</th><th>When</th></tr></thead><tbody>${data.recent.map((r) => `<tr><td class="mono">${esc(r.name)}</td><td class="wrap">${esc(String(r.output).slice(0, 160))}</td><td class="muted small">${ago(r.at)}</td></tr>`).join('')}</tbody></table></div>` : '<p class="muted small">No tool calls yet.</p>'}
       </div>`;
 
+    const bindRunMcp = () => {
+      $$('[data-run-mcp]').forEach((button) => button.addEventListener('click', () => {
+        openRunModal({
+          kind: 'mcp',
+          id: button.dataset.runMcp,
+          label: button.dataset.label,
+          server: button.dataset.server || 'hexstrike',
+          args: { target: '' },
+        });
+      }));
+    };
+
+    $('#tools-connect-hex')?.addEventListener('click', async (e) => {
+      const btn = e.currentTarget;
+      btn.disabled = true;
+      btn.textContent = 'Connecting…';
+      try {
+        await api('/api/mcp/hexstrike/connect', { method: 'POST' });
+        toast('HexStrike connected.');
+        await mountTools();
+      } catch (err) {
+        toast(err.message, true);
+        btn.disabled = false;
+        btn.textContent = 'Connect HexStrike';
+      }
+    });
+
     $$('[data-run-kali]').forEach((button) => button.addEventListener('click', () => {
       openRunModal({
         kind: 'kali',
@@ -1138,19 +1194,12 @@ async function mountTools() {
         targetKind: button.dataset.targetKind,
       });
     }));
-    $$('[data-run-mcp]').forEach((button) => button.addEventListener('click', () => {
-      openRunModal({
-        kind: 'mcp',
-        id: button.dataset.runMcp,
-        label: button.dataset.label,
-        server: button.dataset.server || 'hexstrike',
-        args: { target: '' },
-      });
-    }));
+    bindRunMcp();
     $('#tool-search')?.addEventListener('input', (e) => {
       const q = e.target.value.toLowerCase();
       const filtered = hexstrike.filter((t) => `${t.name} ${t.description}`.toLowerCase().includes(q));
       $('#hex-tools').innerHTML = filtered.map(mcpToolCard).join('');
+      bindRunMcp();
     });
   } catch (err) {
     body.innerHTML = `<div class="notice red">${esc(err.message)}</div>`;
@@ -1309,14 +1358,14 @@ function mcpSettingsPanel(data) {
       <div class="row between" style="align-items:flex-start">
         <div>
           <h2 style="margin:0">HexStrike MCP</h2>
-          <p style="margin:6px 0 0">${hex.connected ? '<span class="badge green">Connected</span>' : '<span class="badge red">Disconnected</span>'} <span class="muted small">${hex.toolCount || 0} tools loaded</span></p>
-          <p class="muted small mono wrap" style="margin:6px 0 0">${esc([hex.command || 'python3', ...(hex.args || [])].join(' '))}</p>
+          <p style="margin:6px 0 0">${hex.connected ? statusBadge('connected') : statusBadge('offline')} <span class="muted small">${hex.toolCount || 0} tools loaded · ${esc(data.mode || 'bridge')}</span></p>
+          <p class="muted small mono wrap" style="margin:6px 0 0">${esc(data.path || [hex.command || 'python3', ...(hex.args || [])].join(' '))}</p>
         </div>
         <label class="switch" title="Turn HexStrike on or off"><input type="checkbox" data-mcp-toggle="hexstrike" ${hex.enabled ? 'checked' : ''} /><span class="slider"></span></label>
       </div>
       <div class="row" style="margin-top:12px">
-        <button class="btn primary" data-mcp-connect="hexstrike">Connect HexStrike</button>
-        <span class="muted small">${data.serverHealthy ? 'Server answers on ' + esc(data.serverUrl) : 'Server is not running yet'}</span>
+        <button class="btn primary" data-mcp-connect="hexstrike">${hex.connected ? 'Reconnect HexStrike' : 'Connect HexStrike'}</button>
+        <span class="muted small">${data.serverHealthy ? 'Active · ' + esc(data.serverUrl) : 'Server is not running yet'}</span>
       </div>
       ${data.lastError ? `<div class="notice red" style="margin-top:10px">${esc(data.lastError)}</div>` : ''}
       ${tools.length ? `<details class="panel" style="margin-top:12px;background:var(--bg-soft)"><summary>Loaded tools (${tools.length})</summary><div class="grid two" style="margin-top:10px;max-height:340px;overflow:auto">${tools.map((t) => `<div class="list-item"><b class="mono small">${esc(t.name)}</b><p>${esc(String(t.description || '').slice(0, 140))}</p></div>`).join('')}</div></details>` : ''}

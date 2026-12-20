@@ -932,7 +932,28 @@ wss.on('connection', (ws) => {
   });
 });
 
+function checkStartupEnv() {
+  const cfToken = process.env.CF_API_TOKEN || process.env.CLOUDFLARE_API_KEY || '';
+  const cfAcct = process.env.CF_ACCOUNT_ID || process.env.CLOUDFLARE_ACCOUNT_ID || '';
+  const brevoKey = process.env.BREVO_API_KEY || process.env.BREVO_KEY || '';
+  const senderEmail = process.env.MY_MAIN_EMAIL || process.env.BREVO_SENDER_EMAIL || '';
+
+  if (!brevoKey) {
+    console.error('[startup] MISSING ENV VAR: BREVO_API_KEY is not set. Transactional emails (welcome & password changed) will fail.');
+  }
+  if (!senderEmail) {
+    console.error('[startup] MISSING ENV VAR: MY_MAIN_EMAIL (or BREVO_SENDER_EMAIL) is not set. Brevo sender address must be verified.');
+  }
+  if (!cfToken || !cfAcct) {
+    console.warn('[startup] ENV NOTICE: CF_API_TOKEN / CLOUDFLARE_API_KEY or CF_ACCOUNT_ID / CLOUDFLARE_ACCOUNT_ID missing. Cloudflare Workers AI disabled until set.');
+  }
+  if (!process.env.NVIDIA_API_KEY) {
+    console.warn('[startup] ENV NOTICE: NVIDIA_API_KEY not set in env (can still be added per-provider in Settings > AI Providers).');
+  }
+}
+
 async function bootstrap() {
+  checkStartupEnv();
   await initDb();
   const config = await loadConfig();
   const ai = await getAiConfig();

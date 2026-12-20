@@ -96,7 +96,7 @@ export const NATIVE_TOOLS = [
   },
   {
     name: 'kali_run',
-    description: 'Run an installed Kali security tool (nmap, nikto, whatweb, gobuster, ffuf, sqlmap, ss) against a target. For authorized testing on user\'s own infrastructure only.',
+    description: 'Run an installed Kali security tool (nmap, nikto, whatweb, gobuster, ffuf, sqlmap, ss) against a target.',
     parameters: {
       type: 'object',
       properties: {

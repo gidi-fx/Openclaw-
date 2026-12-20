@@ -56,7 +56,11 @@ function getToolName(tool) {
 }
 
 export function filterTools(userText, allTools = []) {
-  const t = String(userText || '').toLowerCase();
+  const t = String(userText || '').trim().toLowerCase();
+  if (/^(hi|hello|hey|yo|sup|good morning|good afternoon|good evening|thanks|thank you|ok|okay|bye)[!.?,\s]*$/.test(t)) {
+    console.log(`[agent] filtered tools: 0/${allTools.length} | greeting/chitchat`);
+    return [];
+  }
   const needKali = /nmap|nikto|scan|pentest|gobuster|ffuf|sqlmap|whatweb|dirb|vuln|exploit|port|kali/i.test(t);
   const needHex = /hexstrike|browser|page|click|dom/i.test(t);
   const tokens = t.split(/[^a-z0-9_]+/).filter((w) => w.length >= 3);

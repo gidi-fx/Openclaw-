@@ -21,7 +21,8 @@ ENV NODE_ENV=production \
 RUN set -eux; \
     apt-get update; \
     apt-get install -y --no-install-recommends \
-      ca-certificates curl wget git python3 python3-pip \
+      ca-certificates curl wget git python3 python3-pip python3-dev \
+      build-essential libffi-dev libssl-dev \
       net-tools dnsutils whois socat tcpdump netcat-traditional; \
     for pkg in nmap nikto gobuster whatweb dnsenum dnsrecon dirb ffuf wfuzz sqlmap \
       hydra medusa john hashcat smbclient enum4linux nbtscan sslscan wafw00f \
@@ -48,12 +49,15 @@ RUN git clone --depth 1 --filter=blob:none --sparse --branch "${OPENCLAW_SKILLS_
  && mkdir -p /app/skills && cp -R /tmp/openclaw/skills/. /app/skills/ \
  && rm -rf /tmp/openclaw
 
-# HexStrike AI MCP (MIT). It is not on PyPI, so it is cloned from source.
+# HexStrike AI MCP (MIT). Installed at build time with fallback core dependencies if optional binary analysis libs fail.
 RUN if [ "$INSTALL_HEXSTRIKE" = "1" ]; then \
       git clone --depth 1 https://github.com/0x4m4/hexstrike-ai.git /opt/hexstrike \
-      && (python3 -m pip install --no-cache-dir --default-timeout=100 --retries 5 --break-system-packages \
+      && (python3 -m pip install --no-cache-dir --prefer-binary --default-timeout=120 --retries 5 --break-system-packages \
             -r /opt/hexstrike/requirements.txt \
-          || echo "hexstrike python dependencies failed; security tools disabled" > /opt/hexstrike/DEPS_FAILED); \
+          || python3 -m pip install --no-cache-dir --prefer-binary --default-timeout=120 --retries 5 --break-system-packages \
+            "mcp>=1.0.0" "fastmcp>=0.4.0" "flask>=3.0.0" "requests>=2.31.0" "beautifulsoup4>=4.12.0" \
+            "psutil>=5.9.0" "fastapi>=0.110.0" "uvicorn>=0.27.0" "pydantic>=2.0.0" "aiohttp>=3.9.0" \
+          || echo "hexstrike python dependencies failed; using local Node bridge" > /opt/hexstrike/DEPS_FAILED); \
     else \
       mkdir -p /opt/hexstrike; \
     fi

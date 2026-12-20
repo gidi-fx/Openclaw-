@@ -5,45 +5,61 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="color-scheme" content="dark" />
   <title>GIDIX OpenClaw</title>
-  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🦞</text></svg>" />
+  <meta name="description" content="OpenClaw AI gateway, security automation workspace, and multi-channel agent console." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23ff5e3a' stroke-width='2'><path d='M12 2L4 6v6c0 5.5 3.4 10.3 8 12 4.6-1.7 8-6.5 8-12V6l-8-4z'/><path d='M9 12l2 2 4-4'/></svg>" />
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
   <div id="app" class="layout">
     <aside id="sidebar" class="sidebar">
-      <div class="brand"><span class="brand-mark">🦞</span><span>GIDIX <b>OpenClaw</b></span></div>
-      <nav class="nav">
-        <a href="#/chat" data-page="chat"><svg viewBox="0 0 24 24"><path d="M21 12a8 8 0 0 1-8 8H6l-3 2 1-4a8 8 0 1 1 17-6Z"/></svg>Chat</a>
-        <a href="#/overview" data-page="overview"><svg viewBox="0 0 24 24"><path d="M3 3h8v8H3zM13 3h8v5h-8zM13 10h8v11h-8zM3 13h8v8H3z"/></svg>Overview</a>
-        <a href="#/channels" data-page="channels"><svg viewBox="0 0 24 24"><path d="M4 4h16v12H7l-3 3zM8 9h8M8 12h5"/></svg>Channels</a>
-        <a href="#/instances" data-page="instances"><svg viewBox="0 0 24 24"><path d="M4 4h16v6H4zM4 14h16v6H4zM7 7h.01M7 17h.01"/></svg>Instances</a>
-        <a href="#/sessions" data-page="sessions"><svg viewBox="0 0 24 24"><path d="M5 3h14v18l-7-4-7 4z"/></svg>Sessions</a>
-        <a href="#/usage" data-page="usage"><svg viewBox="0 0 24 24"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>Usage</a>
-        <a href="#/cron" data-page="cron"><svg viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 9 9M12 7v5l3 2M17 3h4v4"/></svg>Cron Jobs</a>
-        <a href="#/agents" data-page="agents"><svg viewBox="0 0 24 24"><path d="M12 3v3M5 8h14v11H5zM9 13h.01M15 13h.01M9 16h6M2 12h3M19 12h3"/></svg>Agents</a>
-        <a href="#/skills" data-page="skills"><svg viewBox="0 0 24 24"><path d="M12 3l2.5 5.5L20 11l-5.5 2.5L12 19l-2.5-5.5L4 11l5.5-2.5z"/></svg>Skills</a>
-        <a href="#/tools" data-page="tools"><svg viewBox="0 0 24 24"><path d="M14 6a4 4 0 0 1 5 5l-8 8-4-4 8-8M3 21l4-1"/></svg>Tools</a>
-        <a href="#/memory" data-page="memory"><svg viewBox="0 0 24 24"><path d="M12 2a10 10 0 1 0 10 10A10 10 0 0 0 12 2zm0 18a8 8 0 1 1 8-8 8 8 0 0 1-8 8z"/></svg>Memory</a>
-        <a href="#/settings" data-page="settings"><svg viewBox="0 0 24 24"><path d="M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM4 12H2M22 12h-2M12 2v2M12 20v2M5 5l1.5 1.5M17.5 17.5 19 19M19 5l-1.5 1.5M6.5 17.5 5 19"/></svg>Settings</a>
+      <a class="brand" href="#/chat">
+        <span class="brand-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 2L4 6v6c0 5.5 3.4 10.3 8 12 4.6-1.7 8-6.5 8-12V6l-8-4z"/>
+            <path d="M9.5 12.5L11 14l3.5-4"/>
+          </svg>
+        </span>
+        <span class="brand-text">GIDIX <b>OpenClaw</b></span>
+      </a>
+      <nav class="nav" aria-label="Main navigation">
+        <a href="#/chat" data-page="chat"><svg viewBox="0 0 24 24"><path d="M21 12a8 8 0 0 1-8 8H6l-3 2 1-4a8 8 0 1 1 17-6Z"/></svg><span>Chat</span></a>
+        <a href="#/overview" data-page="overview"><svg viewBox="0 0 24 24"><path d="M3 3h8v8H3zM13 3h8v5h-8zM13 10h8v11h-8zM3 13h8v8H3z"/></svg><span>Overview</span></a>
+        <a href="#/tools" data-page="tools"><svg viewBox="0 0 24 24"><path d="M14 6a4 4 0 0 1 5 5l-8 8-4-4 8-8M3 21l4-1"/></svg><span>Security Tools</span></a>
+        <a href="#/channels" data-page="channels"><svg viewBox="0 0 24 24"><path d="M4 4h16v12H7l-3 3zM8 9h8M8 12h5"/></svg><span>Channels</span></a>
+        <a href="#/sessions" data-page="sessions"><svg viewBox="0 0 24 24"><path d="M5 3h14v18l-7-4-7 4z"/></svg><span>Sessions</span></a>
+        <a href="#/usage" data-page="usage"><svg viewBox="0 0 24 24"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg><span>Usage &amp; Caps</span></a>
+        <a href="#/agents" data-page="agents"><svg viewBox="0 0 24 24"><path d="M12 3v3M5 8h14v11H5zM9 13h.01M15 13h.01M9 16h6M2 12h3M19 12h3"/></svg><span>Agents</span></a>
+        <a href="#/skills" data-page="skills"><svg viewBox="0 0 24 24"><path d="M12 3l2.5 5.5L20 11l-5.5 2.5L12 19l-2.5-5.5L4 11l5.5-2.5z"/></svg><span>Skills</span></a>
+        <a href="#/cron" data-page="cron"><svg viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 9 9M12 7v5l3 2M17 3h4v4"/></svg><span>Schedules</span></a>
+        <a href="#/memory" data-page="memory"><svg viewBox="0 0 24 24"><path d="M12 2a10 10 0 1 0 10 10A10 10 0 0 0 12 2zm0 18a8 8 0 1 1 8-8 8 8 0 0 1-8 8z"/></svg><span>Memory</span></a>
+        <a href="#/instances" data-page="instances"><svg viewBox="0 0 24 24"><path d="M4 4h16v6H4zM4 14h16v6H4zM7 7h.01M7 17h.01"/></svg><span>Instances</span></a>
+        <a href="#/settings" data-page="settings"><svg viewBox="0 0 24 24"><path d="M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM4 12H2M22 12h-2M12 2v2M12 20v2M5 5l1.5 1.5M17.5 17.5 19 19M19 5l-1.5 1.5M6.5 17.5 5 19"/></svg><span>Settings</span></a>
       </nav>
       <div class="sidebar-foot">
-        <div id="side-status" class="side-status"><span class="dot"></span><span>Connecting…</span></div>
-        <div class="muted small">Gateway <span id="side-version">v1.0.0</span></div>
+        <div id="side-status" class="side-status"><span>Connecting…</span></div>
+        <div class="muted small mono" id="side-version">v1.0.0</div>
       </div>
     </aside>
     <div id="sidebar-overlay" class="sidebar-overlay"></div>
     <div id="page-container" class="main">
       <header class="topbar">
-        <button id="menu-btn" class="icon-btn" aria-label="Menu">☰</button>
-        <h1 id="page-title">Chat</h1>
+        <div class="topbar-left">
+          <button id="menu-btn" class="icon-btn" aria-label="Toggle Menu">☰</button>
+          <h1 id="page-title">Chat</h1>
+          <span class="topbar-sep" aria-hidden="true">/</span>
+          <span id="model-pill" class="header-meta mono hidden"></span>
+        </div>
         <div class="top-actions">
-          <span id="model-pill" class="pill hidden"></span>
-          <span id="demo-pill" class="pill warn hidden">Demo Mode</span>
+          <span id="demo-pill" class="header-warn hidden">Demo mode</span>
+          <a class="btn small primary" href="#/settings">Manage Providers</a>
         </div>
       </header>
       <div id="banner" class="banner hidden">
-        <span><b>Demo Mode</b> — Add a provider and model in Settings &gt; AI Providers</span>
-        <a class="btn small" href="#/settings">Add key</a>
+        <span><b>Demo mode active</b> — Configure NVIDIA NIM or Cloudflare Workers AI in Settings, or use BlockRun Auto.</span>
+        <a class="btn small primary" href="#/settings">Open Settings</a>
       </div>
       <main id="view" class="view"></main>
     </div>
@@ -51,13 +67,13 @@
 
   <div id="modal" class="modal hidden" role="dialog" aria-modal="true">
     <div class="modal-card">
-      <div class="row between">
-        <h3 id="modal-title">Run tool</h3>
+      <div class="row between" style="margin-bottom:12px">
+        <h3 id="modal-title">Run Tool</h3>
         <button class="btn small ghost" id="modal-close" type="button">Close</button>
       </div>
       <div id="modal-fields"></div>
-      <div class="row" style="margin-top:12px">
-        <button class="btn primary" id="modal-run" type="button">Run</button>
+      <div class="row" style="margin-top:14px">
+        <button class="btn primary" id="modal-run" type="button">Run Command</button>
         <span id="modal-status" class="muted small"></span>
       </div>
       <pre id="modal-output" class="terminal hidden"></pre>

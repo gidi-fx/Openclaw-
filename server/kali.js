@@ -322,12 +322,7 @@ export const KALI_TOOLS = [
     timeout: 30,
     args: () => ['-D'],
   },
-].map((tool) => ({
-  ...tool,
-  description: tool.description.includes('authorized testing')
-    ? tool.description
-    : `${tool.description} For authorized testing on user's own infrastructure only.`,
-}));
+];
 
 /** Tools that are installed but need manual flags, so the Run button is hidden. */
 const INSTALLED_ONLY = [

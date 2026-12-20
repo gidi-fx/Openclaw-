@@ -211,7 +211,7 @@ function canFallback(err) {
   return err.status >= 500 && err.status < 600;
 }
 
-function parseCompletion(data, candidate) {
+function parseCompletion(data, candidate, reqBody) {
   const message = data.choices?.[0]?.message || {};
   const toolCalls = (message.tool_calls || []).map((call) => {
     let args = {};
@@ -222,11 +222,19 @@ function parseCompletion(data, candidate) {
     }
     return { id: call.id || `call_${Math.random().toString(16).slice(2)}`, name: call.function?.name, args };
   });
+  const text = typeof message.content === 'string'
+    ? message.content
+    : (typeof data.result?.response === 'string' ? data.result.response : '');
+  const estIn = reqBody ? Math.max(1, Math.ceil(JSON.stringify(reqBody).length / 4)) : 0;
+  const estOut = text ? Math.max(1, Math.ceil((text.length + JSON.stringify(toolCalls).length) / 4)) : 0;
   return {
     model: data.model || candidate,
-    text: typeof message.content === 'string' ? message.content : '',
+    text,
     toolCalls,
-    usage: { tokensIn: data.usage?.prompt_tokens || 0, tokensOut: data.usage?.completion_tokens || 0 },
+    usage: {
+      tokensIn: Number(data.usage?.prompt_tokens) || estIn,
+      tokensOut: Number(data.usage?.completion_tokens) || estOut,
+    },
   };
 }
 
@@ -258,12 +266,13 @@ async function callBlockRun({ model, system, messages, tools, maxTokens }) {
   let lastErr = null;
   for (const candidate of candidates.slice(0, MAX_FALLBACK_CANDIDATES)) {
     try {
+      const body = { ...baseBody, model: candidate };
       const data = await postChatWithRetry(
         `${BLOCKRUN_BASE}/chat/completions`,
         { 'Content-Type': 'application/json' },
-        { ...baseBody, model: candidate },
+        body,
       );
-      return parseCompletion(data, candidate);
+      return parseCompletion(data, candidate, body);
     } catch (err) {
       lastErr = err;
       console.warn(`[blockrun] model "${candidate}" failed (${err.status || 'err'}): ${err.message.slice(0, 180)}`);
@@ -332,11 +341,7 @@ async function callOpenAiCompatible({ provider, model, apiKey, baseUrl, system, 
     try {
       const body = { ...baseBody, model: candidate };
       const data = await postChatWithRetry(url, headers, body);
-      const result = parseCompletion(data, candidate);
-      if (typeof data.choices?.[0]?.message?.content !== 'string' && typeof data.result?.response === 'string') {
-        result.text = data.result.response;
-      }
-      return result;
+      return parseCompletion(data, candidate, body);
     } catch (err) {
       lastErr = err;
       console.warn(`[${provider}] model "${candidate}" failed (${err.status || 'err'}): ${err.message.slice(0, 180)}`);
