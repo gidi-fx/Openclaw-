@@ -640,7 +640,7 @@ app.get('/api/mcp', wrap(async (req, res) => {
 
 app.post('/api/mcp/:id/connect', wrap(async (req, res) => {
   try {
-    await connectMcp(req.params.id);
+    await connectMcp(req.params.id, { force: req.body?.force !== false });
   } catch (err) {
     res.status(400).json({ error: err.message, ...(await mcpStatus()) });
     return;

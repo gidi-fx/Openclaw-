@@ -13,10 +13,45 @@ const LOCAL_BRIDGE_PATH = path.resolve(process.cwd(), 'server', 'hexstrike-mcp-l
 const runtime = new Map();
 const startedAt = { hexstrike: 0 };
 
+const HEXSTRIKE_START_TIMEOUT_SEC = Math.max(20, Number(process.env.HEXSTRIKE_START_TIMEOUT_SEC) || 60);
+
+function resolveHexstrikePython(dir = HEXSTRIKE_DIR) {
+  const candidates = [
+    process.env.HEXSTRIKE_PYTHON,
+    path.join(dir, 'hexstrike-env', 'bin', 'python3'),
+    path.join(dir, 'venv', 'bin', 'python3'),
+    path.join(dir, '.venv', 'bin', 'python3'),
+  ].filter(Boolean);
+  return candidates.find((p) => fs.existsSync(p)) || 'python3';
+}
+
+function readLogTail(filePath, maxChars = 600) {
+  try {
+    if (!fs.existsSync(filePath)) return '';
+    const content = fs.readFileSync(filePath, 'utf8').trim();
+    if (!content) return '';
+    return content.length > maxChars ? content.slice(-maxChars) : content;
+  } catch {
+    return '';
+  }
+}
+
+function pythonUnavailableReason() {
+  const mcpScript = path.join(HEXSTRIKE_DIR, 'hexstrike_mcp.py');
+  const serverScript = path.join(HEXSTRIKE_DIR, 'hexstrike_server.py');
+  const depsMarker = path.join(HEXSTRIKE_DIR, 'DEPS_FAILED');
+  if (!fs.existsSync(mcpScript) || !fs.existsSync(serverScript)) {
+    return `Python HexStrike files not found in ${HEXSTRIKE_DIR} (build with INSTALL_HEXSTRIKE=1 in Docker for all 150+ tools).`;
+  }
+  if (fs.existsSync(depsMarker)) {
+    const detail = readLogTail(depsMarker, 300);
+    return `Python HexStrike dependency install failed (${depsMarker})${detail ? `: ${detail}` : ''}.`;
+  }
+  return '';
+}
+
 function filesPresent() {
-  return fs.existsSync(path.join(HEXSTRIKE_DIR, 'hexstrike_mcp.py'))
-    && fs.existsSync(path.join(HEXSTRIKE_DIR, 'hexstrike_server.py'))
-    && !fs.existsSync(path.join(HEXSTRIKE_DIR, 'DEPS_FAILED'));
+  return !pythonUnavailableReason();
 }
 
 function localBridgeConfig() {
@@ -99,7 +134,8 @@ async function startHexstrikeServer(cfg) {
   const serverArgs = ['hexstrike_server.py', '--port', String(portOf(url))];
   if (supportsHostFlag) serverArgs.push('--host', '127.0.0.1');
 
-  const child = spawn('python3', serverArgs, {
+  const pyBin = resolveHexstrikePython(cfg?.cwd || HEXSTRIKE_DIR);
+  const child = spawn(pyBin, serverArgs, {
     cwd: cfg?.cwd || HEXSTRIKE_DIR,
     env: {
       ...process.env,
@@ -119,7 +155,7 @@ async function startHexstrikeServer(cfg) {
   const entry = runtime.get('hexstrike') || {};
   entry.serverProcess = child;
   runtime.set('hexstrike', entry);
-  for (let i = 0; i < 20; i += 1) {
+  for (let i = 0; i < HEXSTRIKE_START_TIMEOUT_SEC; i += 1) {
     await sleep(1000);
     if (await serverHealthy(url)) return true;
     if (child.exitCode !== null || !child.pid) break;
@@ -186,7 +222,7 @@ class McpClient {
       clientInfo: { name: 'openclaw-gateway', version: '1.0.0' },
     }, 20000);
     this.notify('notifications/initialized', {});
-    const list = await this.request('tools/list', {}, 30000);
+    const list = await this.request('tools/list', {}, 60000);
     this.tools = (list.tools || []).map((tool) => ({
       name: this.id === 'hexstrike' ? tool.name : `${this.id}__${tool.name}`,
       rawName: tool.name,
@@ -237,12 +273,12 @@ class McpClient {
   }
 }
 
-async function connectServer(id) {
+async function connectServer(id, { force = false } = {}) {
   const cfg = (await loadMcpConfig()).mcpServers[id];
   if (!cfg) throw new Error(`Unknown MCP server: ${id}`);
   if (cfg.enabled === false) throw new Error(`MCP server "${id}" is off. Turn it on first.`);
   const previous = runtime.get(id);
-  if (previous?.connected) return previous;
+  if (previous?.connected && !force) return previous;
   if (previous?.client) previous.client.close();
 
   const entry = {
@@ -251,6 +287,7 @@ async function connectServer(id) {
     connected: false,
     toolCount: 0,
     lastError: '',
+    fallbackReason: '',
     mode: cfg.kind === 'hexstrike' ? 'python' : 'custom',
     serverProcess: previous?.serverProcess || null,
   };
@@ -259,19 +296,35 @@ async function connectServer(id) {
   let activeCfg = cfg;
   if (cfg.kind === 'hexstrike') {
     let pythonReady = false;
-    if (filesPresent()) {
+    let reason = pythonUnavailableReason();
+    if (!reason) {
       if (cfg.autostartServer !== false) {
         startedAt.hexstrike = Date.now();
         pythonReady = await startHexstrikeServer(cfg);
         entry.serverProcess = runtime.get('hexstrike')?.serverProcess || null;
+        if (!pythonReady) {
+          const tail = readLogTail(path.join(paths.data, 'hexstrike-server.log'), 320);
+          reason = process.env.HEXSTRIKE_AUTOSTART === '0'
+            ? 'HEXSTRIKE_AUTOSTART=0 is set and external HexStrike server is not reachable.'
+            : `Python HexStrike server did not respond on ${cfg.serverUrl || HEXSTRIKE_URL} within ${HEXSTRIKE_START_TIMEOUT_SEC}s.${tail ? ` Log: ${tail}` : ''}`;
+        }
       } else {
         pythonReady = await serverHealthy(cfg.serverUrl || HEXSTRIKE_URL);
+        if (!pythonReady) {
+          reason = `External HexStrike server is unreachable at ${cfg.serverUrl || HEXSTRIKE_URL}.`;
+        }
       }
     }
-    if (!pythonReady) {
-      console.warn('[mcp] Python HexStrike unavailable; starting built-in local HexStrike MCP bridge.');
+    if (pythonReady) {
+      const pyBin = resolveHexstrikePython(cfg.cwd || HEXSTRIKE_DIR);
+      if (!cfg.command || cfg.command === 'python3') {
+        activeCfg = { ...cfg, command: pyBin };
+      }
+    } else {
+      console.warn(`[mcp] Python HexStrike unavailable (${reason}); starting built-in local HexStrike MCP bridge (33 Kali tools).`);
       activeCfg = localBridgeConfig();
       entry.mode = 'local-bridge';
+      entry.fallbackReason = reason;
     }
   }
 
@@ -286,9 +339,12 @@ async function connectServer(id) {
   } catch (err) {
     client.close();
     if (cfg.kind === 'hexstrike' && entry.mode !== 'local-bridge') {
-      console.warn(`[mcp] Python HexStrike MCP connect failed (${err.message}); falling back to local bridge.`);
+      const tail = readLogTail(path.join(paths.data, 'mcp-hexstrike.log'), 320);
+      const reason = `Python HexStrike MCP connect failed (${err.message}).${tail ? ` Log: ${tail}` : ''}`;
+      console.warn(`[mcp] ${reason} Falling back to local bridge (33 Kali tools).`);
       activeCfg = localBridgeConfig();
       entry.mode = 'local-bridge';
+      entry.fallbackReason = reason;
       client = new McpClient(id, activeCfg);
       try {
         await client.connect();
@@ -332,8 +388,8 @@ export async function initMcp() {
   return results;
 }
 
-export async function connectMcp(id) {
-  return connectServer(id);
+export async function connectMcp(id, options) {
+  return connectServer(id, options);
 }
 
 export async function setMcpEnabled(id, enabled) {
@@ -456,6 +512,8 @@ export async function mcpStatus() {
     serverHealthy: healthy,
     startedAt: startedAt.hexstrike || null,
     lastError: hexstrike.lastError || '',
+    fallbackReason: hexstrikeEntry?.fallbackReason || '',
+    serverLogTail: readLogTail(path.join(paths.data, 'hexstrike-server.log'), 600),
   };
 }
 

@@ -49,15 +49,29 @@ RUN git clone --depth 1 --filter=blob:none --sparse --branch "${OPENCLAW_SKILLS_
  && mkdir -p /app/skills && cp -R /tmp/openclaw/skills/. /app/skills/ \
  && rm -rf /tmp/openclaw
 
-# HexStrike AI MCP (MIT). Installed at build time with fallback core dependencies if optional binary analysis libs fail.
+# HexStrike AI MCP (MIT). Installed at build time; falls back to slim core deps (skipping heavy optional libs like angr/ailment) if full requirements.txt fails.
 RUN if [ "$INSTALL_HEXSTRIKE" = "1" ]; then \
       git clone --depth 1 https://github.com/0x4m4/hexstrike-ai.git /opt/hexstrike \
-      && (python3 -m pip install --no-cache-dir --prefer-binary --default-timeout=120 --retries 5 --break-system-packages \
-            -r /opt/hexstrike/requirements.txt \
-          || python3 -m pip install --no-cache-dir --prefer-binary --default-timeout=120 --retries 5 --break-system-packages \
+      && rm -f /opt/hexstrike/DEPS_FAILED \
+      && ( \
+        python3 -m pip install --no-cache-dir --prefer-binary --default-timeout=120 --retries 5 --break-system-packages \
+          -r /opt/hexstrike/requirements.txt \
+        || ( \
+          echo "Full requirements.txt failed; installing filtered requirements + core MCP deps..." \
+          && grep -viE '^(angr|ailment|cle|archinfo|pyvex|claripy|z3-solver|mitmproxy|pwntools|selenium|webdriver-manager|pyghidra|capstone|keystone-engine|unicorn|ropper|r2pipe)([<>=!~ ]|$)' /opt/hexstrike/requirements.txt > /tmp/hexstrike-slim-reqs.txt || true \
+          && python3 -m pip install --no-cache-dir --prefer-binary --default-timeout=120 --retries 5 --break-system-packages \
+            -r /tmp/hexstrike-slim-reqs.txt || true \
+          && python3 -m pip install --no-cache-dir --prefer-binary --default-timeout=120 --retries 5 --break-system-packages \
             "mcp>=1.0.0" "fastmcp>=0.4.0" "flask>=3.0.0" "requests>=2.31.0" "beautifulsoup4>=4.12.0" \
             "psutil>=5.9.0" "fastapi>=0.110.0" "uvicorn>=0.27.0" "pydantic>=2.0.0" "aiohttp>=3.9.0" \
-          || echo "hexstrike python dependencies failed; using local Node bridge" > /opt/hexstrike/DEPS_FAILED); \
+            "colorama>=0.4.6" "pyyaml>=6.0" "lxml>=5.0.0" \
+          && rm -f /tmp/hexstrike-slim-reqs.txt \
+        ) \
+      ) \
+      && if ! python3 -c "import mcp, fastmcp, flask, requests, bs4, psutil" >/tmp/hexstrike-import-err.log 2>&1; then \
+           cp /tmp/hexstrike-import-err.log /opt/hexstrike/DEPS_FAILED; \
+         fi \
+      && rm -f /tmp/hexstrike-import-err.log; \
     else \
       mkdir -p /opt/hexstrike; \
     fi

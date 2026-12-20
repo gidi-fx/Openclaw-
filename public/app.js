@@ -1125,12 +1125,13 @@ async function mountTools() {
         <div class="card"><h2>Total tools</h2><div class="metric">${data.count}</div><div class="muted small">${data.native.length} native · ${hexstrike.length} MCP · ${kali.filter((t) => t.installed).length} Kali</div></div>
         <div class="card">
           <div class="row between" style="margin-bottom:8px"><h2 style="margin:0">HexStrike MCP</h2>${statusBadge(data.mcp.connected ? 'online' : data.mcp.installed ? 'offline' : 'not_installed')}</div>
-          <div class="muted small wrap" style="margin-bottom:10px">${esc(data.mcp.lastError || (data.mcp.connected ? `${data.mcp.toolCount} tools · ${data.mcp.serverUrl}` : 'Not running'))}</div>
-          ${data.mcp.connected ? '' : '<button class="btn small primary" id="tools-connect-hex">Connect HexStrike</button>'}
+          <div class="muted small wrap" style="margin-bottom:10px">${esc(data.mcp.lastError || (data.mcp.connected ? `${data.mcp.toolCount} tools · ${data.mcp.serverUrl}${data.mcp.mode === 'local-bridge' ? ' (fallback)' : ''}` : 'Not running'))}</div>
+          <button class="btn small ${data.mcp.connected ? '' : 'primary'}" id="tools-connect-hex">${data.mcp.connected ? 'Reconnect HexStrike' : 'Connect HexStrike'}</button>
         </div>
         <div class="card"><h2>Recent calls</h2><div class="metric">${data.recent.length}</div><div class="muted small">Recorded in audit log</div></div>
       </div>
       ${data.env?.hint ? `<div class="notice red" style="margin-top:14px"><b>Runtime notice</b><p style="margin:6px 0 0">${esc(data.env.hint)}</p></div>` : ''}
+      ${data.mcp?.mode === 'local-bridge' && data.mcp?.fallbackReason ? `<div class="notice" style="margin-top:14px"><b>Running in Local Fallback Bridge (${data.mcp.toolCount} tools)</b><p style="margin:6px 0 0">${esc(data.mcp.fallbackReason)}</p></div>` : ''}
       <div class="card" style="margin-top:14px">
         <h2>Runtime environment</h2>
         <table><tbody>
@@ -1173,16 +1174,17 @@ async function mountTools() {
 
     $('#tools-connect-hex')?.addEventListener('click', async (e) => {
       const btn = e.currentTarget;
+      const origLabel = btn.textContent;
       btn.disabled = true;
       btn.textContent = 'Connecting…';
       try {
-        await api('/api/mcp/hexstrike/connect', { method: 'POST' });
+        await api('/api/mcp/hexstrike/connect', { method: 'POST', body: { force: true } });
         toast('HexStrike connected.');
         await mountTools();
       } catch (err) {
         toast(err.message, true);
         btn.disabled = false;
-        btn.textContent = 'Connect HexStrike';
+        btn.textContent = origLabel;
       }
     });
 
@@ -1367,6 +1369,7 @@ function mcpSettingsPanel(data) {
         <span class="muted small">${data.serverHealthy ? 'Active · ' + esc(data.serverUrl) : 'Server is not running yet'}</span>
       </div>
       ${data.lastError ? `<div class="notice red" style="margin-top:10px">${esc(data.lastError)}</div>` : ''}
+      ${data.mode === 'local-bridge' && data.fallbackReason ? `<div class="notice" style="margin-top:10px"><b>Fallback bridge (${hex.toolCount || 0} tools)</b><p style="margin:6px 0 0">${esc(data.fallbackReason)}</p></div>` : ''}
       ${tools.length ? `<details class="panel" style="margin-top:12px;background:var(--bg-soft)"><summary>Loaded tools (${tools.length})</summary><div class="grid two" style="margin-top:10px;max-height:340px;overflow:auto">${tools.map((t) => `<div class="list-item"><b class="mono small">${esc(t.name)}</b><p>${esc(String(t.description || '').slice(0, 140))}</p></div>`).join('')}</div></details>` : ''}
     </div>
     <div class="card">
