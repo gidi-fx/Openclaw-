@@ -124,15 +124,7 @@ async function startHexstrikeServer(cfg) {
   const running = runtime.get('hexstrike');
   if (running?.serverProcess) return true;
   const log = fs.createWriteStream(path.join(paths.data, 'hexstrike-server.log'), { flags: 'a' });
-  const serverScript = path.join(cfg?.cwd || HEXSTRIKE_DIR, 'hexstrike_server.py');
-  let supportsHostFlag = false;
-  try {
-    supportsHostFlag = fs.readFileSync(serverScript, 'utf8').includes('--host');
-  } catch {
-    supportsHostFlag = false;
-  }
   const serverArgs = ['hexstrike_server.py', '--port', String(portOf(url))];
-  if (supportsHostFlag) serverArgs.push('--host', '127.0.0.1');
 
   const pyBin = resolveHexstrikePython(cfg?.cwd || HEXSTRIKE_DIR);
   const child = spawn(pyBin, serverArgs, {
