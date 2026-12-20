@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
 import { loadDoc, paths, saveDoc } from './store.js';
-import { sleep, trimText } from './util.js';
+import { trimText } from './util.js';
 
 const HEXSTRIKE_DIR = process.env.HEXSTRIKE_DIR || '/opt/hexstrike';
 const HEXSTRIKE_URL = process.env.HEXSTRIKE_SERVER_URL || 'http://127.0.0.1:8888';
@@ -13,8 +13,9 @@ const LOCAL_BRIDGE_PATH = path.resolve(process.cwd(), 'server', 'hexstrike-mcp-l
 const runtime = new Map();
 const startedAt = { hexstrike: 0 };
 
-const HEXSTRIKE_START_TIMEOUT_SEC = Math.max(20, Number(process.env.HEXSTRIKE_START_TIMEOUT_SEC) || 180);
+const HEXSTRIKE_START_TIMEOUT_SEC = Math.max(20, Number(process.env.HEXSTRIKE_START_TIMEOUT_SEC) || 300);
 let upgradeTimer = null;
+let hexstrikeUpgrading = false;
 
 function stopUpgradeWatch() {
   if (upgradeTimer) {
@@ -133,53 +134,19 @@ function portOf(url) {
   }
 }
 
-async function waitForHexstrike(url, child, timeoutSec) {
-  for (let i = 0; i < timeoutSec; i += 1) {
-    if (await serverHealthy(url)) return true;
-    if (child && (child.exitCode !== null || !child.pid)) break;
-    await sleep(1000);
-  }
-  return serverHealthy(url);
-}
-
-function scheduleHexstrikeUpgrade(url) {
-  stopUpgradeWatch();
-  let checks = 0;
-  upgradeTimer = setInterval(async () => {
-    checks += 1;
-    const entry = runtime.get('hexstrike');
-    if (!entry || entry.mode === 'python' || checks > 60) {
-      stopUpgradeWatch();
-      return;
-    }
-    if (entry.serverProcess && entry.serverProcess.exitCode !== null && !await serverHealthy(url)) {
-      stopUpgradeWatch();
-      return;
-    }
-    if (await serverHealthy(url)) {
-      stopUpgradeWatch();
-      console.log('[mcp] Python HexStrike server is now healthy; auto-upgrading from local bridge...');
-      connectServer('hexstrike', { force: true }).catch((err) => {
-        console.warn(`[mcp] auto-upgrade failed: ${err.message}`);
-      });
-    }
-  }, 5000);
-  upgradeTimer.unref?.();
-}
-
-async function startHexstrikeServer(cfg) {
-  if (process.env.HEXSTRIKE_AUTOSTART === '0') return false;
-  if (!filesPresent()) return false;
+function ensureHexstrikeServerSpawned(cfg) {
+  if (process.env.HEXSTRIKE_AUTOSTART === '0') return { spawned: false, reason: 'HEXSTRIKE_AUTOSTART=0 is set and external HexStrike server is not reachable.' };
+  const unavailable = pythonUnavailableReason();
+  if (unavailable) return { spawned: false, reason: unavailable };
   const url = cfg?.serverUrl || HEXSTRIKE_URL;
-  if (await serverHealthy(url)) return true;
-  const running = runtime.get('hexstrike');
-  if (running?.serverProcess && running.serverProcess.exitCode === null) {
-    return waitForHexstrike(url, running.serverProcess, HEXSTRIKE_START_TIMEOUT_SEC);
+  const existing = runtime.get('hexstrike');
+  if (existing?.serverProcess && existing.serverProcess.exitCode === null) {
+    return { spawned: true, alreadyRunning: true, child: existing.serverProcess };
   }
   const log = fs.createWriteStream(path.join(paths.data, 'hexstrike-server.log'), { flags: 'a' });
   const serverArgs = ['hexstrike_server.py', '--port', String(portOf(url))];
-
   const pyBin = resolveHexstrikePython(cfg?.cwd || HEXSTRIKE_DIR);
+  startedAt.hexstrike = Date.now();
   const child = spawn(pyBin, serverArgs, {
     cwd: cfg?.cwd || HEXSTRIKE_DIR,
     env: {
@@ -195,14 +162,114 @@ async function startHexstrikeServer(cfg) {
   });
   child.stdout.pipe(log);
   child.stderr.pipe(log);
-  child.on('exit', () => {
+  child.on('error', (err) => {
+    log.write(`spawn error: ${err.message}\n`);
+  });
+  child.on('exit', (code) => {
     const entry = runtime.get('hexstrike');
-    if (entry && entry.serverProcess === child) entry.serverProcess = null;
+    if (entry && entry.serverProcess === child) {
+      entry.serverProcess = null;
+      if (entry.mode !== 'python' && entry.connecting) {
+        entry.connecting = false;
+        const tail = readLogTail(path.join(paths.data, 'hexstrike-server.log'), 280);
+        entry.fallbackReason = `Python HexStrike exited (code=${code ?? 'unknown'}).${tail ? ` Log: ${tail}` : ''}`;
+      }
+    }
   });
   const entry = runtime.get('hexstrike') || {};
   entry.serverProcess = child;
   runtime.set('hexstrike', entry);
-  return waitForHexstrike(url, child, HEXSTRIKE_START_TIMEOUT_SEC);
+  return { spawned: true, alreadyRunning: false, child };
+}
+
+async function ensureLocalBridge(entry, reason = '') {
+  if (entry.connected && entry.client && entry.mode === 'local-bridge') {
+    if (reason) entry.fallbackReason = reason;
+    return entry;
+  }
+  if (entry.connected && entry.client && entry.mode === 'python') {
+    return entry;
+  }
+  const bridge = new McpClient('hexstrike', localBridgeConfig());
+  await bridge.connect();
+  if (entry.client && entry.client !== bridge) {
+    entry.client.close();
+  }
+  entry.client = bridge;
+  entry.connected = true;
+  entry.mode = 'local-bridge';
+  entry.toolCount = bridge.tools.length;
+  entry.lastError = '';
+  entry.fallbackReason = reason;
+  console.log(`[mcp] hexstrike connected (local-bridge) with ${bridge.tools.length} tools`);
+  return entry;
+}
+
+async function upgradeHexstrikeToPython(cfg) {
+  if (hexstrikeUpgrading) return false;
+  const entry = runtime.get('hexstrike');
+  if (!entry) return false;
+  hexstrikeUpgrading = true;
+  try {
+    const pyBin = resolveHexstrikePython(cfg.cwd || HEXSTRIKE_DIR);
+    const pyCfg = (!cfg.command || cfg.command === 'python3') ? { ...cfg, command: pyBin } : cfg;
+    const pyClient = new McpClient('hexstrike', pyCfg);
+    await pyClient.connect();
+    const oldClient = entry.client;
+    entry.client = pyClient;
+    entry.connected = true;
+    entry.mode = 'python';
+    entry.toolCount = pyClient.tools.length;
+    entry.lastError = '';
+    entry.fallbackReason = '';
+    entry.connecting = false;
+    stopUpgradeWatch();
+    if (oldClient && oldClient !== pyClient) oldClient.close();
+    console.log(`[mcp] hexstrike upgraded (python) with ${pyClient.tools.length} tools`);
+    return true;
+  } catch (err) {
+    const tail = readLogTail(path.join(paths.data, 'mcp-hexstrike.log'), 280);
+    const reason = `Python HexStrike MCP connect failed (${err.message}).${tail ? ` Log: ${tail}` : ''}`;
+    entry.connecting = false;
+    entry.fallbackReason = reason;
+    console.warn(`[mcp] ${reason} Keeping local bridge (${entry.toolCount} tools).`);
+    return false;
+  } finally {
+    hexstrikeUpgrading = false;
+  }
+}
+
+function scheduleHexstrikeUpgrade(cfg) {
+  stopUpgradeWatch();
+  const url = cfg?.serverUrl || HEXSTRIKE_URL;
+  const maxChecks = Math.ceil(HEXSTRIKE_START_TIMEOUT_SEC / 4);
+  let checks = 0;
+  upgradeTimer = setInterval(async () => {
+    checks += 1;
+    const entry = runtime.get('hexstrike');
+    if (!entry || entry.mode === 'python') {
+      stopUpgradeWatch();
+      return;
+    }
+    if (checks > maxChecks) {
+      stopUpgradeWatch();
+      entry.connecting = false;
+      const tail = readLogTail(path.join(paths.data, 'hexstrike-server.log'), 280);
+      entry.fallbackReason = `Python HexStrike did not finish warming up on ${url} within ${HEXSTRIKE_START_TIMEOUT_SEC}s.${tail ? ` Log: ${tail}` : ''}`;
+      return;
+    }
+    if (await serverHealthy(url)) {
+      stopUpgradeWatch();
+      console.log('[mcp] Python HexStrike server is healthy; upgrading from local bridge...');
+      await upgradeHexstrikeToPython(cfg);
+    } else if ((!entry.serverProcess || entry.serverProcess.exitCode !== null) && cfg.autostartServer !== false) {
+      stopUpgradeWatch();
+      entry.connecting = false;
+      const tail = readLogTail(path.join(paths.data, 'hexstrike-server.log'), 280);
+      entry.fallbackReason = `Python HexStrike server stopped before becoming ready.${tail ? ` Log: ${tail}` : ''}`;
+    }
+  }, 4000);
+  upgradeTimer.unref?.();
 }
 
 class McpClient {
@@ -315,10 +382,73 @@ class McpClient {
   }
 }
 
+async function connectHexstrike(cfg, { force = false } = {}) {
+  let entry = runtime.get('hexstrike');
+  if (!entry) {
+    entry = {
+      id: 'hexstrike',
+      client: null,
+      connected: false,
+      connecting: false,
+      toolCount: 0,
+      lastError: '',
+      fallbackReason: '',
+      mode: 'local-bridge',
+      serverProcess: null,
+    };
+    runtime.set('hexstrike', entry);
+  }
+
+  if (entry.connected && entry.mode === 'python' && !force) {
+    return entry;
+  }
+
+  const unavailable = pythonUnavailableReason();
+  if (unavailable) {
+    entry.connecting = false;
+    stopUpgradeWatch();
+    await ensureLocalBridge(entry, unavailable);
+    return entry;
+  }
+
+  const url = cfg.serverUrl || HEXSTRIKE_URL;
+  const healthy = await serverHealthy(url);
+  if (healthy) {
+    await ensureLocalBridge(entry, 'Connecting to Python HexStrike MCP…');
+    entry.connecting = true;
+    entry.fallbackReason = 'Connecting to Python HexStrike MCP (auto-upgrading to full toolset)…';
+    upgradeHexstrikeToPython(cfg).catch(() => {});
+    return entry;
+  }
+
+  if (cfg.autostartServer !== false) {
+    const spawned = ensureHexstrikeServerSpawned(cfg);
+    if (!spawned.spawned) {
+      entry.connecting = false;
+      await ensureLocalBridge(entry, spawned.reason);
+      return entry;
+    }
+    const tail = readLogTail(path.join(paths.data, 'hexstrike-server.log'), 240);
+    const reason = `Python HexStrike is warming up on ${url} in the background and will auto-upgrade when ready.${tail ? ` Log: ${tail}` : ''}`;
+    entry.connecting = true;
+    await ensureLocalBridge(entry, reason);
+    scheduleHexstrikeUpgrade(cfg);
+    return entry;
+  }
+
+  entry.connecting = false;
+  await ensureLocalBridge(entry, `External HexStrike server is unreachable at ${url}.`);
+  return entry;
+}
+
 async function connectServer(id, { force = false } = {}) {
   const cfg = (await loadMcpConfig()).mcpServers[id];
   if (!cfg) throw new Error(`Unknown MCP server: ${id}`);
   if (cfg.enabled === false) throw new Error(`MCP server "${id}" is off. Turn it on first.`);
+  if (cfg.kind === 'hexstrike' || id === 'hexstrike') {
+    return connectHexstrike(cfg, { force });
+  }
+
   const previous = runtime.get(id);
   if (previous?.connected && !force) return previous;
   if (previous?.client) previous.client.close();
@@ -327,87 +457,25 @@ async function connectServer(id, { force = false } = {}) {
     id,
     client: null,
     connected: false,
+    connecting: false,
     toolCount: 0,
     lastError: '',
     fallbackReason: '',
-    mode: cfg.kind === 'hexstrike' ? 'python' : 'custom',
-    serverProcess: previous?.serverProcess || null,
+    mode: 'custom',
+    serverProcess: null,
   };
   runtime.set(id, entry);
 
-  let activeCfg = cfg;
-  if (cfg.kind === 'hexstrike') {
-    let pythonReady = false;
-    let reason = pythonUnavailableReason();
-    if (!reason) {
-      if (cfg.autostartServer !== false) {
-        startedAt.hexstrike = Date.now();
-        pythonReady = await startHexstrikeServer(cfg);
-        entry.serverProcess = runtime.get('hexstrike')?.serverProcess || null;
-        if (!pythonReady) {
-          const tail = readLogTail(path.join(paths.data, 'hexstrike-server.log'), 280);
-          const stillAlive = entry.serverProcess && entry.serverProcess.exitCode === null;
-          reason = process.env.HEXSTRIKE_AUTOSTART === '0'
-            ? 'HEXSTRIKE_AUTOSTART=0 is set and external HexStrike server is not reachable.'
-            : stillAlive
-              ? `Python HexStrike is still warming up on ${cfg.serverUrl || HEXSTRIKE_URL} after ${HEXSTRIKE_START_TIMEOUT_SEC}s and will auto-upgrade when ready.${tail ? ` Log: ${tail}` : ''}`
-              : `Python HexStrike server did not respond on ${cfg.serverUrl || HEXSTRIKE_URL} within ${HEXSTRIKE_START_TIMEOUT_SEC}s.${tail ? ` Log: ${tail}` : ''}`;
-          if (stillAlive) scheduleHexstrikeUpgrade(cfg.serverUrl || HEXSTRIKE_URL);
-        }
-      } else {
-        pythonReady = await serverHealthy(cfg.serverUrl || HEXSTRIKE_URL);
-        if (!pythonReady) {
-          reason = `External HexStrike server is unreachable at ${cfg.serverUrl || HEXSTRIKE_URL}.`;
-        }
-      }
-    }
-    if (pythonReady) {
-      stopUpgradeWatch();
-      const pyBin = resolveHexstrikePython(cfg.cwd || HEXSTRIKE_DIR);
-      if (!cfg.command || cfg.command === 'python3') {
-        activeCfg = { ...cfg, command: pyBin };
-      }
-    } else {
-      console.warn(`[mcp] Python HexStrike unavailable (${reason}); starting built-in local HexStrike MCP bridge (33 Kali tools).`);
-      activeCfg = localBridgeConfig();
-      entry.mode = 'local-bridge';
-      entry.fallbackReason = reason;
-    }
-  }
-
-  let client = new McpClient(id, activeCfg);
+  const client = new McpClient(id, cfg);
   try {
     await client.connect();
     entry.client = client;
     entry.connected = true;
     entry.toolCount = client.tools.length;
     entry.lastError = '';
-    console.log(`[mcp] ${id} connected (${entry.mode}) with ${client.tools.length} tools`);
+    console.log(`[mcp] ${id} connected (custom) with ${client.tools.length} tools`);
   } catch (err) {
     client.close();
-    if (cfg.kind === 'hexstrike' && entry.mode !== 'local-bridge') {
-      const tail = readLogTail(path.join(paths.data, 'mcp-hexstrike.log'), 320);
-      const reason = `Python HexStrike MCP connect failed (${err.message}).${tail ? ` Log: ${tail}` : ''}`;
-      console.warn(`[mcp] ${reason} Falling back to local bridge (33 Kali tools).`);
-      activeCfg = localBridgeConfig();
-      entry.mode = 'local-bridge';
-      entry.fallbackReason = reason;
-      client = new McpClient(id, activeCfg);
-      try {
-        await client.connect();
-        entry.client = client;
-        entry.connected = true;
-        entry.toolCount = client.tools.length;
-        entry.lastError = '';
-        console.log(`[mcp] ${id} connected (local-bridge) with ${client.tools.length} tools`);
-        return entry;
-      } catch (bridgeErr) {
-        client.close();
-        entry.connected = false;
-        entry.lastError = bridgeErr.message;
-        throw bridgeErr;
-      }
-    }
     entry.connected = false;
     entry.lastError = err.message;
     throw err;
@@ -549,6 +617,7 @@ export async function mcpStatus() {
   return {
     configured: servers.length,
     connected: servers.some((s) => s.connected),
+    connecting: Boolean(hexstrikeEntry?.connecting),
     toolCount: tools.length,
     tools,
     servers,

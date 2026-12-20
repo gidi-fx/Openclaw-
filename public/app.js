@@ -61,14 +61,45 @@ function toast(message, isError = false) {
 }
 
 async function api(path, options = {}) {
-  const res = await fetch(path, {
-    headers: options.body ? { 'Content-Type': 'application/json' } : {},
-    ...options,
-    body: options.body ? JSON.stringify(options.body) : undefined,
-  });
+  let res;
+  try {
+    res = await fetch(path, {
+      headers: options.body ? { 'Content-Type': 'application/json' } : {},
+      ...options,
+      body: options.body ? JSON.stringify(options.body) : undefined,
+    });
+  } catch (err) {
+    throw new Error(err?.message === 'Failed to fetch' ? 'Network error or server restarting. Try again in a few seconds.' : (err?.message || 'Network error'));
+  }
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error || data.message || `Request failed (${res.status})`);
   return data;
+}
+
+function stopMcpPoll() {
+  if (state.mcpPollTimer) {
+    clearInterval(state.mcpPollTimer);
+    state.mcpPollTimer = null;
+  }
+}
+
+function watchHexstrikeStatus(pageName, onDone) {
+  stopMcpPoll();
+  state.mcpPollTimer = setInterval(async () => {
+    if (state.page !== pageName) {
+      stopMcpPoll();
+      return;
+    }
+    try {
+      const status = await api('/api/mcp');
+      if (!status.connecting) {
+        stopMcpPoll();
+        onDone(status);
+      }
+    } catch {
+      /* ignore transient poll hiccups while server warms up */
+    }
+  }, 4000);
 }
 
 function fmtUptime(sec) {
@@ -102,7 +133,7 @@ function ago(iso) {
 }
 
 function statusBadge(status) {
-  const map = { connected: 'green', online: 'green', ok: 'green', qr: 'yellow', connecting: 'yellow', reconnecting: 'yellow', demo: 'yellow', idle: 'yellow', error: 'red', offline: 'red', stopped: 'red', logged_out: 'red', not_installed: 'red' };
+  const map = { connected: 'green', online: 'green', ok: 'green', qr: 'yellow', starting: 'yellow', connecting: 'yellow', reconnecting: 'yellow', demo: 'yellow', idle: 'yellow', error: 'red', offline: 'red', stopped: 'red', logged_out: 'red', not_installed: 'red' };
   const cls = map[status] || '';
   return `<span class="badge ${cls}"><span class="status-dot ${cls}"></span>${esc(status)}</span>`;
 }
@@ -110,6 +141,7 @@ function statusBadge(status) {
 function stopTimers() {
   state.timers.forEach((id) => clearInterval(id));
   state.timers = [];
+  stopMcpPoll();
 }
 
 function addTimer(fn, ms) {
@@ -1124,14 +1156,14 @@ async function mountTools() {
       <div class="grid three">
         <div class="card"><h2>Total tools</h2><div class="metric">${data.count}</div><div class="muted small">${data.native.length} native · ${hexstrike.length} MCP · ${kali.filter((t) => t.installed).length} Kali</div></div>
         <div class="card">
-          <div class="row between" style="margin-bottom:8px"><h2 style="margin:0">HexStrike MCP</h2>${statusBadge(data.mcp.connected ? 'online' : data.mcp.installed ? 'offline' : 'not_installed')}</div>
-          <div class="muted small wrap" style="margin-bottom:10px">${esc(data.mcp.lastError || (data.mcp.connected ? `${data.mcp.toolCount} tools · ${data.mcp.serverUrl}${data.mcp.mode === 'local-bridge' ? ' (fallback)' : ''}` : 'Not running'))}</div>
-          <button class="btn small ${data.mcp.connected ? '' : 'primary'}" id="tools-connect-hex">${data.mcp.connected ? 'Reconnect HexStrike' : 'Connect HexStrike'}</button>
+          <div class="row between" style="margin-bottom:8px"><h2 style="margin:0">HexStrike MCP</h2>${statusBadge(data.mcp.connecting ? 'starting' : data.mcp.connected ? 'online' : data.mcp.installed ? 'offline' : 'not_installed')}</div>
+          <div class="muted small wrap" style="margin-bottom:10px">${esc(data.mcp.lastError || (data.mcp.connecting ? `Starting Python HexStrike in background (${data.mcp.toolCount} fallback tools active)…` : data.mcp.connected ? `${data.mcp.toolCount} tools · ${data.mcp.serverUrl}${data.mcp.mode === 'local-bridge' ? ' (fallback)' : ''}` : 'Not running'))}</div>
+          <button class="btn small ${data.mcp.connected ? '' : 'primary'}" id="tools-connect-hex" ${data.mcp.connecting ? 'disabled' : ''}>${data.mcp.connecting ? 'Starting…' : data.mcp.connected ? 'Reconnect HexStrike' : 'Connect HexStrike'}</button>
         </div>
         <div class="card"><h2>Recent calls</h2><div class="metric">${data.recent.length}</div><div class="muted small">Recorded in audit log</div></div>
       </div>
       ${data.env?.hint ? `<div class="notice red" style="margin-top:14px"><b>Runtime notice</b><p style="margin:6px 0 0">${esc(data.env.hint)}</p></div>` : ''}
-      ${data.mcp?.mode === 'local-bridge' && data.mcp?.fallbackReason ? `<div class="notice" style="margin-top:14px"><b>Running in Local Fallback Bridge (${data.mcp.toolCount} tools)</b><p style="margin:6px 0 0">${esc(data.mcp.fallbackReason)}</p></div>` : ''}
+      ${data.mcp?.mode === 'local-bridge' && data.mcp?.fallbackReason ? `<div class="notice" style="margin-top:14px"><b>${data.mcp.connecting ? 'Starting Python HexStrike…' : `Running in Local Fallback Bridge (${data.mcp.toolCount} tools)`}</b><p style="margin:6px 0 0">${esc(data.mcp.fallbackReason)}</p></div>` : ''}
       <div class="card" style="margin-top:14px">
         <h2>Runtime environment</h2>
         <table><tbody>
@@ -1178,8 +1210,8 @@ async function mountTools() {
       btn.disabled = true;
       btn.textContent = 'Connecting…';
       try {
-        await api('/api/mcp/hexstrike/connect', { method: 'POST', body: { force: true } });
-        toast('HexStrike connected.');
+        const res = await api('/api/mcp/hexstrike/connect', { method: 'POST', body: { force: true } });
+        toast(res.connecting ? 'Starting Python HexStrike in background…' : `HexStrike connected (${res.toolCount} tools).`);
         await mountTools();
       } catch (err) {
         toast(err.message, true);
@@ -1187,6 +1219,13 @@ async function mountTools() {
         btn.textContent = origLabel;
       }
     });
+    if (data.mcp?.connecting) {
+      watchHexstrikeStatus('tools', async (status) => {
+        toast(status.mode === 'python' ? `HexStrike upgraded (${status.toolCount} tools)!` : 'HexStrike status updated.');
+        await refreshOverview();
+        await mountTools();
+      });
+    }
 
     $$('[data-run-kali]').forEach((button) => button.addEventListener('click', () => {
       openRunModal({
@@ -1359,17 +1398,17 @@ function mcpSettingsPanel(data) {
       <div class="row between" style="align-items:flex-start">
         <div>
           <h2 style="margin:0">HexStrike MCP</h2>
-          <p style="margin:6px 0 0">${hex.connected ? statusBadge('connected') : statusBadge('offline')} <span class="muted small">${hex.toolCount || 0} tools loaded · ${esc(data.mode || 'bridge')}</span></p>
+          <p style="margin:6px 0 0">${data.connecting ? statusBadge('starting') : hex.connected ? statusBadge('connected') : statusBadge('offline')} <span class="muted small">${hex.toolCount || 0} tools loaded · ${esc(data.mode || 'bridge')}</span></p>
           <p class="muted small mono wrap" style="margin:6px 0 0">${esc(data.path || [hex.command || 'python3', ...(hex.args || [])].join(' '))}</p>
         </div>
         <label class="switch" title="Turn HexStrike on or off"><input type="checkbox" data-mcp-toggle="hexstrike" ${hex.enabled ? 'checked' : ''} /><span class="slider"></span></label>
       </div>
       <div class="row" style="margin-top:12px">
-        <button class="btn primary" data-mcp-connect="hexstrike">${hex.connected ? 'Reconnect HexStrike' : 'Connect HexStrike'}</button>
-        <span class="muted small">${data.serverHealthy ? 'Active · ' + esc(data.serverUrl) : 'Server is not running yet'}</span>
+        <button class="btn primary" data-mcp-connect="hexstrike" ${data.connecting ? 'disabled' : ''}>${data.connecting ? 'Starting Python HexStrike…' : hex.connected ? 'Reconnect HexStrike' : 'Connect HexStrike'}</button>
+        <span class="muted small">${data.connecting ? 'Warming up in background…' : data.serverHealthy ? 'Active · ' + esc(data.serverUrl) : 'Server is not running yet'}</span>
       </div>
       ${data.lastError ? `<div class="notice red" style="margin-top:10px">${esc(data.lastError)}</div>` : ''}
-      ${data.mode === 'local-bridge' && data.fallbackReason ? `<div class="notice" style="margin-top:10px"><b>Fallback bridge (${hex.toolCount || 0} tools)</b><p style="margin:6px 0 0">${esc(data.fallbackReason)}</p></div>` : ''}
+      ${data.mode === 'local-bridge' && data.fallbackReason ? `<div class="notice" style="margin-top:10px"><b>${data.connecting ? 'Starting Python HexStrike…' : `Fallback bridge (${hex.toolCount || 0} tools)`}</b><p style="margin:6px 0 0">${esc(data.fallbackReason)}</p></div>` : ''}
       ${tools.length ? `<details class="panel" style="margin-top:12px;background:var(--bg-soft)"><summary>Loaded tools (${tools.length})</summary><div class="grid two" style="margin-top:10px;max-height:340px;overflow:auto">${tools.map((t) => `<div class="list-item"><b class="mono small">${esc(t.name)}</b><p>${esc(String(t.description || '').slice(0, 140))}</p></div>`).join('')}</div></details>` : ''}
     </div>
     <div class="card">
@@ -1414,8 +1453,8 @@ function bindMcpTab() {
     button.disabled = true;
     button.textContent = 'Connecting…';
     try {
-      await api(`/api/mcp/${id}/connect`, { method: 'POST' });
-      toast(`${id} connected.`);
+      const res = await api(`/api/mcp/${id}/connect`, { method: 'POST', body: { force: true } });
+      toast(res.connecting ? 'Starting Python HexStrike in background…' : `${id} connected (${res.toolCount || 0} tools).`);
       await refreshOverview();
       await mountSettings();
     } catch (err) {
@@ -1629,7 +1668,16 @@ async function mountSettings() {
       mountSettings();
     }));
     if (tab === 'providers') bindProvidersForm(cfg);
-    if (tab === 'mcp') bindMcpTab();
+    if (tab === 'mcp') {
+      bindMcpTab();
+      if (mcp?.connecting) {
+        watchHexstrikeStatus('settings', async (status) => {
+          toast(status.mode === 'python' ? `HexStrike upgraded (${status.toolCount} tools)!` : 'HexStrike status updated.');
+          await refreshOverview();
+          if (state.page === 'settings' && state.settingsTab === 'mcp') await mountSettings();
+        });
+      }
+    }
   } catch (err) {
     body.innerHTML = `<div class="notice red">${esc(err.message)}</div>`;
   }
