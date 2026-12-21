@@ -54,6 +54,7 @@ import { dataDirWritable, loadAgents, loadUsage, paths, saveAgents, listSkills, 
 import { NATIVE_TOOLS, appendToolAudit, readToolAudit } from './tools.js';
 import { maskKey, nowIso, trimText } from './util.js';
 import { testProvider } from './providers.js';
+import { classifyToolError, detectCapabilities, sanitizeToolOutput } from './capabilities.js';
 
 const PORT = Number(process.env.PORT || process.env.OPENCLAW_GATEWAY_PORT || 3000);
 const HOST = '0.0.0.0';
@@ -126,8 +127,9 @@ app.get(['/health', '/healthz', '/ready', '/readyz'], wrap(async (req, res) => {
     mode: ai.demoMode ? 'demo' : 'live',
     message: ai.demoMode ? 'Add an AI model in Settings' : 'OpenClaw gateway is ready',
     demoMode: ai.demoMode,
-          provider: ai.defaultProvider,
+    provider: ai.defaultProvider,
     model: ai.defaultModel,
+    capabilities: detectCapabilities(),
     uptime: uptimeSeconds(),
     version: VERSION,
     timestamp: nowIso(),
@@ -563,6 +565,7 @@ app.get('/api/tools', wrap(async (req, res) => {
   const audit = await readToolAudit();
   const kali = await kaliStatus();
   const mcp = await mcpStatus();
+  const capabilities = detectCapabilities();
   res.json({
     count: native.length + hex.length + kali.filter((t) => t.installed).length,
     native,
@@ -570,6 +573,7 @@ app.get('/api/tools', wrap(async (req, res) => {
     kali,
     kaliInstalled: kali.filter((t) => t.installed).length,
     env: await kaliEnvironment(),
+    capabilities,
     mcp,
     recent: audit.entries.slice(0, 30),
   });
@@ -583,6 +587,7 @@ app.post('/api/tools/run', wrap(async (req, res) => {
   const kind = String(req.body?.kind || '');
   const id = String(req.body?.id || '');
   const target = req.body?.target;
+  const capabilities = detectCapabilities();
   try {
     if (kind === 'kali') {
       const result = await runKaliTool(id, target);
@@ -595,14 +600,17 @@ app.post('/api/tools/run', wrap(async (req, res) => {
       const args = req.body?.args && typeof req.body.args === 'object' && !Array.isArray(req.body.args)
         ? req.body.args
         : { target: String(target || '') };
-      const output = await callMcpToolFromUi(server, id, args);
+      const rawOutput = await callMcpToolFromUi(server, id, args);
+      const output = sanitizeToolOutput(id, rawOutput);
       await appendToolAudit({ name: `${server}:${id}`, args, ok: true, output: trimText(output, 4000), at: nowIso() });
-      res.json({ ok: true, output, command: `${server}:${id}`, exitCode: 0, durationMs: 0 });
+      res.json({ ok: true, output, command: `${server}:${id}`, exitCode: 0, durationMs: 0, capabilities });
       return;
     }
-    res.status(400).json({ error: 'Unknown tool kind. Use "kali" or "mcp".' });
+    res.status(400).json({ error: 'Unknown tool kind. Use "kali" or "mcp".', capabilities });
   } catch (err) {
-    res.status(err.status || 500).json({ error: err.message });
+    const cleanErr = sanitizeToolOutput(id, err.message);
+    const errorInfo = classifyToolError(id, err.message);
+    res.status(err.status || 500).json({ error: cleanErr, capabilities, ...(errorInfo ? { errorInfo } : {}) });
   }
 }));
 

@@ -2,6 +2,7 @@ import { execFile, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import { promisify } from 'node:util';
 import { trimText } from './util.js';
+import { classifyToolError, detectCapabilities, isRawSocketError, sanitizeToolOutput } from './capabilities.js';
 
 const execFileAsync = promisify(execFile);
 const WORDLISTS = [
@@ -371,6 +372,7 @@ export async function kaliEnvironment() {
     hint = 'HexStrike is not in this image. Rebuild with INSTALL_HEXSTRIKE=1, or point HEXSTRIKE_SERVER_URL at a HexStrike server you host.';
   }
 
+  const capabilities = detectCapabilities();
   return {
     inContainer,
     toolsFound: found.length,
@@ -378,7 +380,8 @@ export async function kaliEnvironment() {
     python: python || '',
     hexstrikeDir,
     hexstrikeInstalled,
-    isRoot: typeof process.getuid === 'function' && process.getuid() === 0,
+    isRoot: capabilities.is_root,
+    capabilities,
     nodeVersion: process.version,
     platform: `${process.platform}/${process.arch}`,
     dataDir: process.env.OPENCLAW_DATA_DIR || '/data',
@@ -553,22 +556,19 @@ async function simulateKaliTool(id, target) {
   };
 }
 
-export async function runKaliTool(id, rawTarget) {
-  const tool = kaliTool(id);
-  if (!tool) throw invalid(`Unknown Kali tool: ${id}`);
-  const target = tool.kind === 'none' ? '' : normalizeTarget(tool.kind, rawTarget);
-  const bin = binOf(tool);
-  const file = await which(bin);
-  if (!file) {
-    return simulateKaliTool(id, target);
-  }
-  const args = tool.args(target);
+function unprivilegedNmapArgs(id, rawArgs) {
+  const args = rawArgs.filter((a) => a !== '-sS' && a !== '-O' && a !== '--privileged');
+  if (!args.includes('--unprivileged')) args.unshift('--unprivileged');
+  if (id !== 'nmap-ping' && !args.includes('-sT')) args.unshift('-sT');
+  return args;
+}
+
+function execBin(bin, args, timeoutSec) {
   const started = Date.now();
   const command = `${bin} ${args.join(' ')}`.trim();
-
   return new Promise((resolve) => {
     const child = spawn(bin, args, {
-      timeout: tool.timeout * 1000,
+      timeout: timeoutSec * 1000,
       env: { ...process.env, LANG: 'C.UTF-8', TERM: 'dumb' },
     });
     let output = '';
@@ -579,7 +579,7 @@ export async function runKaliTool(id, rawTarget) {
     child.stdout.on('data', push);
     child.stderr.on('data', push);
     child.on('error', (err) => {
-      resolve({ ok: false, command, output: `Could not start ${id}: ${err.message}`, exitCode: -1, durationMs: Date.now() - started });
+      resolve({ ok: false, command, output: `Could not start ${bin}: ${err.message}`, exitCode: -1, durationMs: Date.now() - started });
     });
     child.on('close', (code) => {
       resolve({
@@ -593,11 +593,56 @@ export async function runKaliTool(id, rawTarget) {
   });
 }
 
+export async function runKaliTool(id, rawTarget) {
+  const tool = kaliTool(id);
+  if (!tool) throw invalid(`Unknown Kali tool: ${id}`);
+  const target = tool.kind === 'none' ? '' : normalizeTarget(tool.kind, rawTarget);
+  const bin = binOf(tool);
+  const capabilities = detectCapabilities();
+  const file = await which(bin);
+  if (!file) {
+    const sim = await simulateKaliTool(id, target);
+    return { ...sim, capabilities };
+  }
+
+  const isNmap = id.startsWith('nmap');
+  let args = tool.args(target);
+  let usedUnprivileged = false;
+  if (isNmap && !capabilities.can_raw_socket) {
+    args = unprivilegedNmapArgs(id, args);
+    usedUnprivileged = true;
+  }
+
+  let res = await execBin(bin, args, tool.timeout);
+  let retriedUnprivileged = false;
+  if (isNmap && !usedUnprivileged && isRawSocketError(res.output)) {
+    args = unprivilegedNmapArgs(id, args);
+    usedUnprivileged = true;
+    retriedUnprivileged = true;
+    res = await execBin(bin, args, tool.timeout);
+  }
+
+  const sanitized = sanitizeToolOutput(id, res.output);
+  const errorInfo = res.ok ? null : classifyToolError(id, res.output);
+  return {
+    ...res,
+    output: sanitized,
+    capabilities,
+    usedUnprivileged,
+    retriedUnprivileged,
+    ...(errorInfo ? { errorInfo } : {}),
+  };
+}
+
 export async function runInstalledCommand(id, args, timeoutSec = 60) {
   const safeId = String(id || '');
   if (!/^[a-z0-9._-]+$/.test(safeId)) throw invalid('Bad tool name.');
+  const capabilities = detectCapabilities();
   const file = await which(safeId);
-  if (!file) throw invalid(`${safeId} is not installed.`);
+  if (!file) {
+    const errorInfo = classifyToolError(safeId, `${safeId}: command not found`);
+    throw invalid(errorInfo?.recommendation || `${safeId} is not installed.`);
+  }
   const list = Array.isArray(args) ? args.map(String) : [];
   const started = Date.now();
   try {
@@ -606,13 +651,24 @@ export async function runInstalledCommand(id, args, timeoutSec = 60) {
       maxBuffer: 4 * 1024 * 1024,
       env: { ...process.env, LANG: 'C.UTF-8' },
     });
-    return { ok: true, output: trimText(`${stdout}${stderr ? `\n${stderr}` : ''}`.trim() || '(no output)', 20000), exitCode: 0, durationMs: Date.now() - started };
+    const combined = `${stdout}${stderr ? `\n${stderr}` : ''}`.trim() || '(no output)';
+    return {
+      ok: true,
+      output: trimText(sanitizeToolOutput(safeId, combined), 20000),
+      exitCode: 0,
+      durationMs: Date.now() - started,
+      capabilities,
+    };
   } catch (err) {
+    const raw = `${err.stdout || ''}${err.stderr || ''}`.trim() || err.message;
+    const errorInfo = classifyToolError(safeId, raw);
     return {
       ok: false,
-      output: trimText(`${err.stdout || ''}${err.stderr || ''}`.trim() || err.message, 20000),
+      output: trimText(sanitizeToolOutput(safeId, raw), 20000),
       exitCode: err.code || -1,
       durationMs: Date.now() - started,
+      capabilities,
+      ...(errorInfo ? { errorInfo } : {}),
     };
   }
 }

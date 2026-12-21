@@ -4,6 +4,7 @@ import { promisify } from 'node:util';
 import fsp from 'node:fs/promises';
 import { loadMemory, paths, saveMemory } from './store.js';
 import { nowIso, readJson, trimText, writeJson } from './util.js';
+import { sanitizeToolOutput } from './capabilities.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -134,19 +135,26 @@ export async function runTool(name, args = {}) {
     case 'shell': {
       const cwd = args.cwd ? resolveDataPath(args.cwd) : paths.workspace;
       const timeout = Math.min(Number(args.timeout_ms) || 120000, 120000);
-      const { stdout, stderr } = await execFileAsync('bash', ['-lc', String(args.command)], {
-        cwd,
-        timeout,
-        maxBuffer: 8 * 1024 * 1024,
-        env: {
-          PATH: process.env.PATH,
-          HOME: paths.data,
-          TMPDIR: '/tmp',
-          LANG: process.env.LANG || 'C.UTF-8',
-          OPENCLAW_DATA_DIR: paths.data,
-        },
-      });
-      return trimText(`exit=0\n${stdout}${stderr ? `\n[stderr]\n${stderr}` : ''}`, 20000);
+      const cmd = String(args.command || '');
+      try {
+        const { stdout, stderr } = await execFileAsync('bash', ['-lc', cmd], {
+          cwd,
+          timeout,
+          maxBuffer: 8 * 1024 * 1024,
+          env: {
+            PATH: process.env.PATH,
+            HOME: paths.data,
+            TMPDIR: '/tmp',
+            LANG: process.env.LANG || 'C.UTF-8',
+            OPENCLAW_DATA_DIR: paths.data,
+          },
+        });
+        const raw = `exit=0\n${stdout}${stderr ? `\n[stderr]\n${stderr}` : ''}`;
+        return trimText(sanitizeToolOutput(cmd.split(/\s+/)[0] || 'shell', raw), 20000);
+      } catch (err) {
+        const raw = `exit=${err.code ?? -1}\n${err.stdout || ''}${err.stderr ? `\n[stderr]\n${err.stderr}` : err.message}`;
+        return trimText(sanitizeToolOutput(cmd.split(/\s+/)[0] || 'shell', raw), 20000);
+      }
     }
     case 'read_file': {
       const file = resolveDataPath(args.path);
@@ -196,7 +204,7 @@ export async function runTool(name, args = {}) {
     case 'kali_run': {
       const { runKaliTool } = await import('./kali.js');
       const res = await runKaliTool(args.tool, args.target);
-      return res.output;
+      return sanitizeToolOutput(args.tool, res.output);
     }
     default:
       throw new Error(`Unknown tool: ${name}`);

@@ -1,5 +1,6 @@
 import readline from 'node:readline';
 import { KALI_TOOLS, runKaliTool } from './kali.js';
+import { detectCapabilities, sanitizeToolOutput } from './capabilities.js';
 
 const TOOL_DEFS = KALI_TOOLS.map((tool) => ({
   name: `hexstrike_${tool.id.replace(/-/g, '_')}`,
@@ -96,12 +97,17 @@ rl.on('line', async (line) => {
     try {
       const target = String(args.target || args.url || args.host || args.query || '').trim();
       const res = await runKaliTool(def.rawId, target);
+      const caps = res.capabilities || detectCapabilities();
+      const out = sanitizeToolOutput(def.rawId, res.output || '(no output)');
+      const modeNote = res.usedUnprivileged
+        ? `\n[mode] Ran unprivileged TCP scan (can_raw_socket=${caps.can_raw_socket}, uid=${caps.effective_uid}, containerized=${caps.containerized})`
+        : '';
       send({
         jsonrpc: '2.0',
         id,
         result: {
           isError: !res.ok,
-          content: [{ type: 'text', text: res.output || '(no output)' }],
+          content: [{ type: 'text', text: `${out}${modeNote}` }],
         },
       });
     } catch (err) {
@@ -110,7 +116,7 @@ rl.on('line', async (line) => {
         id,
         result: {
           isError: true,
-          content: [{ type: 'text', text: err.message || 'Tool execution failed' }],
+          content: [{ type: 'text', text: sanitizeToolOutput(def.rawId, err.message || 'Tool execution failed') }],
         },
       });
     }

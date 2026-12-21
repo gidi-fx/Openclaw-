@@ -5,6 +5,7 @@ import { listSkills, loadAgents, loadMemory, loadUsage, paths, saveUsage } from 
 import { appendToolAudit, memoryForPrompt, NATIVE_TOOLS, runTool, toolTraceEntry } from './tools.js';
 import { callMcpTool, isMcpTool, mcpTools } from './mcp.js';
 import { estimateCost, nowIso, trimText } from './util.js';
+import { detectCapabilities } from './capabilities.js';
 
 export const NO_MODEL_MESSAGE = 'No AI model configured. Add an API key and a model name in Settings > AI Providers.';
 export const DEMO_MESSAGE = NO_MODEL_MESSAGE;
@@ -115,11 +116,15 @@ export const CORE_INSTRUCTIONS = `Rules for every request (these rules come firs
 - Do not ask for confirmation unless information you truly need is missing.
 - Do not add disclaimers, lectures or extras the user did not ask for.
 - Keep calling tools until the task is done.
-- When the task is done, reply in plain text with a short summary.`;
+- When the task is done, reply in plain text with a short summary.
+- Never recommend "sudo setcap" or "sudo" privilege-escalation commands unless deployment policy explicitly enables them and the capability is verified as required by that specific tool.
+- For nmap raw-socket permission errors (Operation not permitted / EPERM), use unprivileged TCP connect mode ("nmap --unprivileged -sT" or "--unprivileged -sn").
+- Never suggest "cap_net_raw" for non-network tools (such as hashcat or john); report the actual binary, GPU, OpenCL, CUDA, or driver error.`;
 
 export const SYSTEM_PROMPT = CORE_INSTRUCTIONS;
 
 export async function buildSystemPrompt(config, memory, skills, provider, summary = '') {
+  const caps = detectCapabilities();
   const skillNames = skills
     .filter((skill) => skill.enabled !== false)
     .map((s) => `${s.id}${s.description ? ` (${s.description.slice(0, 80)})` : ''}`)
@@ -128,6 +133,7 @@ export async function buildSystemPrompt(config, memory, skills, provider, summar
   return [
     CORE_INSTRUCTIONS,
     `You are GIDIX OpenClaw, a personal AI assistant in the user's Docker container. Workspace: ${paths.workspace}. Data folder: ${paths.data}.`,
+    `Runtime capabilities: can_raw_socket=${caps.can_raw_socket}, effective_uid=${caps.effective_uid}, containerized=${caps.containerized}, allow_sudo_setcap=${caps.allow_sudo_setcap}.`,
     summary ? `Earlier conversation summary:\n${summary}` : '',
     memoryForPrompt(memory) ? `Long-term memory:\n${memoryForPrompt(memory)}` : '',
     skillNames ? `Available skills: ${skillNames}` : '',

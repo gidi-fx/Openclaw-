@@ -1,19 +1,22 @@
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
 import { loadDoc, paths, saveDoc } from './store.js';
 import { trimText } from './util.js';
+import { detectCapabilities, sanitizeToolOutput } from './capabilities.js';
 
 const HEXSTRIKE_DIR = process.env.HEXSTRIKE_DIR || '/opt/hexstrike';
 const HEXSTRIKE_URL = process.env.HEXSTRIKE_SERVER_URL || 'http://127.0.0.1:8888';
+const HEXSTRIKE_HOST = process.env.HEXSTRIKE_HOST || '127.0.0.1';
 const ENABLED = process.env.HEXSTRIKE_ENABLED !== '0';
 const LOCAL_BRIDGE_PATH = path.resolve(process.cwd(), 'server', 'hexstrike-mcp-local.js');
+const LAUNCHER_PATH = path.resolve(process.cwd(), 'server', 'hexstrike_launcher.py');
 
 const runtime = new Map();
 const startedAt = { hexstrike: 0 };
 
-const HEXSTRIKE_START_TIMEOUT_SEC = Math.max(20, Number(process.env.HEXSTRIKE_START_TIMEOUT_SEC) || 300);
+const HEXSTRIKE_START_TIMEOUT_SEC = Math.max(20, Number(process.env.HEXSTRIKE_START_TIMEOUT_SEC) || 120);
 let upgradeTimer = null;
 let hexstrikeUpgrading = false;
 
@@ -46,11 +49,64 @@ function resolveHexstrikePython(dir = HEXSTRIKE_DIR) {
 function readLogTail(filePath, maxChars = 600) {
   try {
     if (!fs.existsSync(filePath)) return '';
-    const content = stripAnsi(fs.readFileSync(filePath, 'utf8'));
-    if (!content) return '';
-    return content.length > maxChars ? content.slice(-maxChars) : content;
+    const raw = fs.readFileSync(filePath, 'utf8');
+    const cleaned = stripAnsi(raw);
+    if (!cleaned) return '';
+    // Prioritize Python tracebacks or fatal errors instead of noisy WARNING lines.
+    const tbIdx = raw.lastIndexOf('Traceback (most recent call last):');
+    if (tbIdx !== -1) {
+      const tb = stripAnsi(raw.slice(tbIdx));
+      return tb.length > maxChars ? tb.slice(-maxChars) : tb;
+    }
+    const lines = raw
+      .split(/\r?\n/)
+      .map((l) => stripAnsi(l))
+      .filter((l) => l && !/optional CLI missing|Cache MISS/i.test(l));
+    const joined = (lines.length ? lines : [cleaned]).join(' | ');
+    return joined.length > maxChars ? joined.slice(-maxChars) : joined;
   } catch {
     return '';
+  }
+}
+
+function killStalePortProcess(port) {
+  const numericPort = Number(port);
+  if (!Number.isInteger(numericPort) || numericPort <= 0) return;
+  const selfPid = process.pid;
+  const entry = runtime.get('hexstrike');
+  if (entry?.serverProcess && entry.serverProcess.exitCode === null) {
+    try {
+      entry.serverProcess.kill('SIGTERM');
+    } catch {
+      /* ignore */
+    }
+  }
+  try {
+    // Only kill stale hexstrike Python processes (never touch node).
+    const procEntries = fs.readdirSync('/proc').filter((name) => /^\d+$/.test(name));
+    for (const pidStr of procEntries) {
+      const pid = Number(pidStr);
+      if (!pid || pid === selfPid) continue;
+      let cmdline = '';
+      try {
+        cmdline = fs.readFileSync(`/proc/${pidStr}/cmdline`, 'utf8').replace(/\0/g, ' ');
+      } catch {
+        continue;
+      }
+      if (/hexstrike_server\.py|hexstrike_launcher\.py|hexstrike_mcp\.py/i.test(cmdline)) {
+        try {
+          process.kill(pid, 'SIGTERM');
+        } catch {
+          /* already exited */
+        }
+      }
+    }
+  } catch {
+    try {
+      execFileSync('pkill', ['-f', `hexstrike_server.py.*${numericPort}`], { stdio: 'ignore', timeout: 2000 });
+    } catch {
+      /* pkill unavailable or no matches */
+    }
   }
 }
 
@@ -134,29 +190,47 @@ function portOf(url) {
   }
 }
 
-function ensureHexstrikeServerSpawned(cfg) {
+function ensureHexstrikeServerSpawned(cfg, { forceRestart = false } = {}) {
   if (process.env.HEXSTRIKE_AUTOSTART === '0') return { spawned: false, reason: 'HEXSTRIKE_AUTOSTART=0 is set and external HexStrike server is not reachable.' };
   const unavailable = pythonUnavailableReason();
   if (unavailable) return { spawned: false, reason: unavailable };
   const url = cfg?.serverUrl || HEXSTRIKE_URL;
+  const port = portOf(url);
+  if (forceRestart) {
+    killStalePortProcess(port);
+  }
   const existing = runtime.get('hexstrike');
-  if (existing?.serverProcess && existing.serverProcess.exitCode === null) {
+  if (!forceRestart && existing?.serverProcess && existing.serverProcess.exitCode === null) {
     return { spawned: true, alreadyRunning: true, child: existing.serverProcess };
   }
-  const log = fs.createWriteStream(path.join(paths.data, 'hexstrike-server.log'), { flags: 'a' });
-  const serverArgs = ['hexstrike_server.py', '--port', String(portOf(url))];
-  const pyBin = resolveHexstrikePython(cfg?.cwd || HEXSTRIKE_DIR);
+  const logPath = path.join(paths.data, 'hexstrike-server.log');
+  if (forceRestart) {
+    try {
+      fs.writeFileSync(logPath, '');
+    } catch {
+      /* ignore */
+    }
+  }
+  const log = fs.createWriteStream(logPath, { flags: 'a' });
+  const cwd = cfg?.cwd || HEXSTRIKE_DIR;
+  const serverScript = path.join(cwd, 'hexstrike_server.py');
+  const useLauncher = fs.existsSync(LAUNCHER_PATH);
+  const serverArgs = useLauncher
+    ? [LAUNCHER_PATH, '--server-script', serverScript, '--host', HEXSTRIKE_HOST, '--port', String(port)]
+    : ['hexstrike_server.py', '--port', String(port)];
+  const pyBin = resolveHexstrikePython(cwd);
   startedAt.hexstrike = Date.now();
   const child = spawn(pyBin, serverArgs, {
-    cwd: cfg?.cwd || HEXSTRIKE_DIR,
+    cwd,
     env: {
       ...process.env,
       PYTHONUNBUFFERED: '1',
       NO_COLOR: '1',
       TERM: 'dumb',
-      HOST: '127.0.0.1',
-      FLASK_RUN_HOST: '127.0.0.1',
-      HEXSTRIKE_HOST: '127.0.0.1',
+      HOST: HEXSTRIKE_HOST,
+      FLASK_RUN_HOST: HEXSTRIKE_HOST,
+      HEXSTRIKE_HOST,
+      HEXSTRIKE_PORT: String(port),
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -171,7 +245,8 @@ function ensureHexstrikeServerSpawned(cfg) {
       entry.serverProcess = null;
       if (entry.mode !== 'python' && entry.connecting) {
         entry.connecting = false;
-        const tail = readLogTail(path.join(paths.data, 'hexstrike-server.log'), 280);
+        stopUpgradeWatch();
+        const tail = readLogTail(logPath, 420);
         entry.fallbackReason = `Python HexStrike exited (code=${code ?? 'unknown'}).${tail ? ` Log: ${tail}` : ''}`;
       }
     }
@@ -368,8 +443,9 @@ class McpClient {
       .filter((block) => block.type === 'text')
       .map((block) => block.text)
       .join('\n');
-    if (result.isError) throw new Error(text || 'MCP tool failed.');
-    return trimText(text || JSON.stringify(result), 4000);
+    const sanitized = sanitizeToolOutput(rawName, text || JSON.stringify(result));
+    if (result.isError) throw new Error(sanitized || 'MCP tool failed.');
+    return trimText(sanitized, 4000);
   }
 
   close() {
@@ -412,7 +488,7 @@ async function connectHexstrike(cfg, { force = false } = {}) {
   }
 
   const url = cfg.serverUrl || HEXSTRIKE_URL;
-  const healthy = await serverHealthy(url);
+  const healthy = !force && await serverHealthy(url);
   if (healthy) {
     await ensureLocalBridge(entry, 'Connecting to Python HexStrike MCP…');
     entry.connecting = true;
@@ -422,13 +498,13 @@ async function connectHexstrike(cfg, { force = false } = {}) {
   }
 
   if (cfg.autostartServer !== false) {
-    const spawned = ensureHexstrikeServerSpawned(cfg);
+    const spawned = ensureHexstrikeServerSpawned(cfg, { forceRestart: force });
     if (!spawned.spawned) {
       entry.connecting = false;
       await ensureLocalBridge(entry, spawned.reason);
       return entry;
     }
-    const tail = readLogTail(path.join(paths.data, 'hexstrike-server.log'), 240);
+    const tail = readLogTail(path.join(paths.data, 'hexstrike-server.log'), 300);
     const reason = `Python HexStrike is warming up on ${url} in the background and will auto-upgrade when ready.${tail ? ` Log: ${tail}` : ''}`;
     entry.connecting = true;
     await ensureLocalBridge(entry, reason);
@@ -630,7 +706,8 @@ export async function mcpStatus() {
     startedAt: startedAt.hexstrike || null,
     lastError: hexstrike.lastError || '',
     fallbackReason: hexstrikeEntry?.fallbackReason || '',
-    serverLogTail: readLogTail(path.join(paths.data, 'hexstrike-server.log'), 600),
+    serverLogTail: readLogTail(path.join(paths.data, 'hexstrike-server.log'), 800),
+    capabilities: detectCapabilities(),
   };
 }
 

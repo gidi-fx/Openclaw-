@@ -1169,6 +1169,7 @@ async function mountTools() {
         <table><tbody>
           <tr><th>Kali binaries found</th><td>${data.env?.toolsFound ?? 0} of ${kali.length}</td></tr>
           <tr><th>Container</th><td>${data.env?.inContainer ? 'Docker' : 'Host runtime'}</td></tr>
+          <tr><th>Capabilities</th><td class="mono small">can_raw_socket=${esc(data.capabilities?.can_raw_socket ?? data.env?.capabilities?.can_raw_socket ?? 'unknown')} · uid=${esc(data.capabilities?.effective_uid ?? data.env?.capabilities?.effective_uid ?? '?')}</td></tr>
           <tr><th>Python 3</th><td class="mono small">${esc(data.env?.python || 'missing')}</td></tr>
           <tr><th>HexStrike path</th><td class="mono small">${esc(data.mcp?.path || data.env?.hexstrikeDir || '/opt/hexstrike')}</td></tr>
           <tr><th>Node.js</th><td class="mono small">${esc(data.env?.nodeVersion || '')} ${esc(data.env?.platform || '')}</td></tr>
